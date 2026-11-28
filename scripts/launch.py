@@ -1576,12 +1576,14 @@ def take_lease(place: Path, holder: str, seconds: float) -> str:
     失敗しても、子は担当なしで書いて commit し、launcher は ok で返した）。取れなければ LeaseRefused（理由・持ち主・親が持ったままなら
     release してから立てること）。期限は、この起動の上限（--timeout。報告の直しの続きと立て直しは、その残りで動く）に片付けの猶予と
     LEASE_MARGIN を足した分で、work.py の上限（MAX_LEASE_MIN）で切る。期限の切れた担当は、work.py の claim の約束どおり取り直す。
+    --writer の印を付けて取るので、子が書いている間は、利用者が持ち主は止まったと言ったときの --holder-stopped でも取られない（子は token を
+    照らさずに書く。#95）。
     守らない範囲: launcher が KILL されたとき、受け手を置いていないシグナル（QUIT など）で止まったとき、work.py の claim・release が
-    LEASE_TIMEOUT で打ち切られたときは、担当が期限まで残る（切れれば誰でも取り直せる）。期限が上限で切られた長い起動では、実行中に
+    LEASE_TIMEOUT で打ち切られたときは、担当が期限まで残る（切れれば誰でも取り直せる。印があるので、--holder-stopped でも期限までは取れない）。期限が上限で切られた長い起動では、実行中に
     期限が切れ、ほかの者が取り直せる（取り直されたら、終わりの release が拒否され、failed）。Git の外の対象では、担当は --cwd の
     道筋ごとなので、親が上の階層で持つ担当は見ない。"""
     minutes = min(max(math.ceil((seconds + STOP_GRACE + LEASE_MARGIN) / 60), 1), MAX_LEASE_MIN)
-    code, res, tail = lease_call("claim", "--dir", str(place), "--holder", holder, "--lease", str(minutes))
+    code, res, tail = lease_call("claim", "--dir", str(place), "--holder", holder, "--lease", str(minutes), "--writer")
     if code == 0 and res.get("ok") is True and isinstance(res.get("token"), str) and res["token"]:
         return res["token"]
     why = res.get("reason") or f"work.py claim が失敗した（終了コード {code}）: {tail}"

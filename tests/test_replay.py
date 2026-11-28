@@ -109,11 +109,23 @@ REPLAYS = {
     "stale-list": {  # #32 の直しの後、閉じる側が古い一覧から task resume し、戻って延ばした後にまた切れた持ち主の作業場所を消した
         "models": [("test_task_model", "resume_refuses_waiting")],
         "sites": {
-            "claim_at": {"revert": [("    if not take_over and maybe_waiting(old, now):", "    if not take_over and False:")],
+            "claim_at": {"revert": [("    if not take_over and not stopped and maybe_waiting(old, now):", "    if not take_over and not stopped and False:")],
                          "scenarios": [PAR + "test_a_stale_list_does_not_take_the_task_of_an_owner_who_came_back"]},
-            "task_command": {"revert": [("claim_at(wr, dest, a.holder, a.lease, take_over=a.take_over)", "claim_at(wr, dest, a.holder, a.lease)")],
+            "task_command": {"revert": [("claim_at(wr, dest, a.holder, a.lease, take_over=a.take_over, stopped=a.stopped)",
+                                          "claim_at(wr, dest, a.holder, a.lease, stopped=a.stopped)")],
                              "scenarios": [PAR + "test_a_stale_list_does_not_take_the_task_of_an_owner_who_came_back"]},
         },
+    },
+    "#95-writer": {  # 宣言つきの取り直し（--holder-stopped）が、launcher の書く子が書いている間の担当を取る
+        "models": [("test_oprun_model", "stopped_spares_writer")],
+        "sites": {"claim_at": {"revert": [("    if alive(old, now) and old.get('writer') is True:", "    if False:")],
+                               "scenarios": [WORKT + "test_the_lease_the_launcher_holds_for_a_writer_is_not_taken_even_when_declared",
+                                             PAR + "test_resume_does_not_take_the_lease_the_launcher_holds_for_a_writer_even_when_declared"]}},
+    },
+    "#95-run": {  # 宣言つきの取り直しが、op run のコマンドが動いている間の担当を取る
+        "models": [("test_oprun_model", "stopped_checks_run")],
+        "sites": {"claim_at": {"revert": [("    held = run_holder(r)\n    if held:  # 担当の期限が切れても", "    held = None if stopped else run_holder(r)\n    if held:  # 担当の期限が切れても")],
+                               "scenarios": [OPRUN + "test_a_declared_stopped_holder_does_not_take_the_lease_while_the_command_runs"]}},
     },
 }
 

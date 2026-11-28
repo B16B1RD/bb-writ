@@ -38,7 +38,9 @@ renew が 3 で拒否された。直し（d7cb680）は、期限が切れて MAX
 - op run と監督役（tests/test_oprun_model.py）。持ち主の op run が動いている間は、閉じる側の task resume が run_holder で拒否される
   （ここでは、持ち主が子を待つ間に op run は動いていないとする。動いていれば、もっと守られる）。
 - 利用者に頼まれて、止まった持ち主の続きを引き受けるか、タスクを捨てるセッション（playbook-session-pickup・playbook-parallel）。
-  task resume --take-over で、期限が切れて間もないタスクでも取る（取ってよい）。
+  task resume --take-over で、期限が切れて間もないタスクでも取る（取ってよい）。利用者に、持ち主は止まったと言われたセッションの
+  task resume --holder-stopped（期限内の担当も取る。#95）も同じく写さない（閉じる側は付けない。持ち主の締め出しは
+  tests/test_oprun_model.py の ClaimStopped と、元の token の照合が受け持つ）。
 - claim（作業場所を名指しして取る。書く子と、子の後の親が使い、期限の切れた担当を取る）で、閉じるタスクを取ること（手引きの片付けは
   task resume を使う）。
 - 未保存の変更・終わっていない操作・書き込めないディレクトリによる task cleanup の拒否（消し始める前に拒み、何も変えない）、統合先が動くこと、読めない担当の記録（unreadable）、統合の記録。
@@ -71,18 +73,18 @@ from model_tie import drift  # noqa: E402
 
 WORK = Path(__file__).resolve().parents[1] / "scripts" / "work.py"
 
-MODELED_AT = "72458fb"
+MODELED_AT = "83d836b"
 MODELED = {
     "alive": "f1f9574a8ad75670",
     "maybe_waiting": "b5093f786995e028",
     "held_lease": "2e230a09eab2bcdd",
     "check_token": "6297f65bcd57f11c",
     "current_lease": "647f2e51dedbbfd9",
-    "claim_at": "d13a239d32440d08",
+    "claim_at": "4dc42e95fa88e42a",
     "unclosed_tasks": "c1b08c620e752898",
-    "task_command": "f543434ae920f488",
+    "task_command": "b80ba8fbf9a87335",
     "integrate": "f9f69450d3148b97",
-    "dispatch": "7b2ce7ae7c39483f",
+    "dispatch": "5c05f6dc6f86da35",
 }
 
 LATER = {"live": "recent", "recent": "old"}  # 期限の段の進み方

@@ -65,6 +65,68 @@ class TestWork(unittest.TestCase):
         rc, b = self.w("claim", "--holder", "B")
         self.assertEqual((rc, b["holder"]), (3, "A"))
 
+    def test_a_live_lease_is_refused_without_the_declaration_and_names_the_way_to_take_it(self):
+        """宣言の無い claim は、期限内の担当を今までどおり拒み（3）、残りの秒数と、利用者が持ち主は止まったと言ったときだけ取る手段を出す（#95）。"""
+        self.w("claim", "--holder", "A")
+        rc, b = self.w("claim", "--holder", "B")
+        self.assertEqual((rc, b["ok"], b["holder"]), (3, False, "A"), b)
+        self.assertGreater(b["expires_in_s"], 19 * 60)
+        self.assertIn("生きた担当がいる", b["reason"])  # playbook-session-pickup が引く
+        self.assertIn("--holder-stopped <理由>", b["reason"])
+        self.assertIn("そうでなければ期限を待つ", b["reason"])
+
+    def test_a_declared_stopped_holder_gives_up_a_live_lease(self):
+        """利用者が持ち主は止まったと言ったときの claim --holder-stopped は、期限内の担当を取り、理由を previous に残す。元の持ち主の
+        renew・release・op は token の照合で拒まれる（読み取り専用の子を待っていただけの持ち主を誤って取っても、その持ち主は止まる。#95）。"""
+        rc, a = self.w("claim", "--holder", "A")
+        why = "利用者が、前の指揮者は利用枠の不足で止まったと言った"
+        rc, b = self.w("claim", "--holder", "B", "--holder-stopped", f"  {why} ")
+        self.assertEqual(rc, 0, b)
+        self.assertEqual((b["previous"]["holder"], b["previous"]["stopped"]), ("A", why), b)
+        self.assertGreater(b["previous"]["expired_at"], time.time())  # 期限内の担当だった
+        for args in (("renew", "--token", a["token"]), ("op", "begin", "--token", a["token"], "--key", "local:x", "--what", "x"),
+                     ("op", "run", "--token", a["token"], "--key", "local:y", "--what", "y", "--", sys.executable, "-c", "pass"),
+                     ("release", "--token", a["token"])):
+            self.assertEqual(self.w(*args)[0], 3, args[:2])
+        self.assertEqual(self.w("status")[1]["holder"], "B")
+        self.assertEqual(self.w("renew", "--token", b["token"])[0], 0)
+        self.assertEqual(self.w("release", "--token", b["token"])[0], 0)
+
+    def test_the_lease_the_launcher_holds_for_a_writer_is_not_taken_even_when_declared(self):
+        """launcher が書く子のために取った担当（--writer の印）は、期限内なら --holder-stopped でも取らない（書く子は token を照らさずに
+        書き続ける。#95）。理由に、書く子が動いている間は取れないこと・launcher が返すことと、残りの秒数を出す。期限が切れた後は、
+        印を見ずに今までどおり取れ、取った担当に印は残らない。"""
+        rc, a = self.w("claim", "--holder", "launcher x", "--writer")
+        record = next((Path(self.tmp.name) / "state" / "work").glob("wt-*")) / "lease.json"
+        self.assertIs(json.loads(record.read_text())["writer"], True)
+        self.assertEqual(self.w("renew", "--token", a["token"])[0], 0)
+        self.assertIs(json.loads(record.read_text())["writer"], True)  # 延ばしても印は残る
+        for declared in ((), ("--holder-stopped", "利用者が、持ち主は止まったと言った")):
+            with self.subTest(declared=declared):
+                rc, b = self.w("claim", "--holder", "B", *declared)
+                self.assertEqual((rc, b["ok"], b["holder"]), (3, False, "launcher x"), b)
+                self.assertIn("launcher が書く子のために持つ担当", b["reason"])
+                self.assertIn("動いている間は --holder-stopped でも取らない", b["reason"])
+                self.assertIn("子が終われば返す", b["reason"])
+                self.assertGreater(b["expires_in_s"], 19 * 60)
+        self.expire()
+        rc, b = self.w("claim", "--holder", "B")
+        self.assertEqual(rc, 0, b)
+        self.assertNotIn("writer", json.loads(record.read_text()))
+        rc, c = self.w("claim", "--holder", "C", "--holder-stopped", "利用者が、B は止まったと言った")
+        self.assertEqual(rc, 0, c)
+
+    def test_an_empty_reason_for_the_declaration_is_refused(self):
+        """--holder-stopped の理由が空（空白だけ）なら、取らずに 2 で返す。"""
+        rc, a = self.w("claim", "--holder", "A")
+        for why in ("", "   "):
+            with self.subTest(why=why):
+                rc, b = self.w("claim", "--holder", "B", "--holder-stopped", why)
+                self.assertEqual((rc, b["ok"]), (2, False), b)
+                self.assertIn("--holder-stopped の後に", b["reason"])
+        self.assertEqual(self.w("status")[1]["holder"], "A")
+        self.assertEqual(self.w("renew", "--token", a["token"])[0], 0)
+
     def test_rewritten_lease_does_not_lock_out_the_next_holder(self):
         # 書く子は作業場所の記録に書けるので、期限を遠い将来にした担当や壊れた担当で、親の取り直しを止められない
         rc, a = self.w("claim", "--holder", "child")
@@ -2513,6 +2575,24 @@ class TestOpRun(unittest.TestCase):
         self.assertIn("after release 3", r["output"] if "output" in r else r["op"]["result"])
         self.assertIn("after expiry 3", r["output"] if "output" in r else r["op"]["result"])
         self.assertEqual(self.w("claim", "--dir", str(self.wt), "--holder", "B")[0], 0)  # 終われば取れる
+
+    def test_a_declared_stopped_holder_does_not_take_the_lease_while_the_command_runs(self):
+        """op run のコマンドが動いている間は、利用者が持ち主は止まったと言ったときの claim --holder-stopped でも取らない（コマンドは token を
+        照らさずに外部操作を続け、取ると終わっていない操作をやり直せる。#95）。期限内でも、手放した後・切れた後でも同じ。"""
+        tok = self.claim()
+        claim = (f"subprocess.run([sys.executable, {str(WORK)!r}, 'claim', '--dir', {str(self.wt)!r}, '--holder', 'B', '--holder-stopped', "
+                 "'利用者が、持ち主は止まったと言った'], capture_output=True).returncode")
+        body = ("import json, os, subprocess, sys, time; f = " + repr(str(self.lease_file())) + "; "
+                f"print('while live', {claim}); "
+                f"print('release', subprocess.run([sys.executable, {str(WORK)!r}, 'release', '--dir', {str(self.wt)!r}, '--token', {tok!r}], capture_output=True).returncode); "
+                f"print('after release', {claim}); "
+                "open(f + '.t', 'w').write(json.dumps({'token': 'x', 'holder': 'X', 'expires_at': time.time() - 1})); os.replace(f + '.t', f); "
+                f"print('after expiry', {claim})")
+        rc, r = self.run_op(tok, "push:feat@1", "--reviewed", self.head(), *self.script(body))
+        said = r["output"] if "output" in r else r["op"]["result"]
+        for line in ("while live 3", "release 4", "after release 3", "after expiry 3"):
+            self.assertIn(line, said)
+        self.assertEqual(self.w("claim", "--dir", str(self.wt), "--holder", "B", "--holder-stopped", "止まったと言われた")[0], 0)  # 終われば取れる
 
     def test_the_lease_of_another_token_is_not_extended(self):
         tok = self.claim()

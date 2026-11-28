@@ -639,7 +639,8 @@ libc.syscall({'x86_64': 60, 'aarch64': 93}[platform.machine()], 0)  # SYS_exit: 
 CHAIN = ("import os, signal, subprocess, sys; [signal.signal(s, signal.SIG_IGN) for s in signal.valid_signals() if s not in (signal.SIGKILL, signal.SIGSTOP, signal.SIGCHLD)]; d = int(sys.argv[1]); open(sys.argv[2], 'a').write(f'{os.getpid()} '); "
          "os.execv(sys.argv[3], [sys.argv[3], '600']) if d == 0 else subprocess.run([sys.executable, '-c', sys.argv[4], str(d - 1), *sys.argv[2:]])")
 # 偽の子の CLI が、実行中に対象の担当を work.py status で見て .lease に残す（起動ごとに .leases にも 1 行）。FAKE_LEASE_DIR が無ければ
-# 子の cwd を見る。drop は担当の記録を消し、retake は別の token・持ち主に書き換える
+# 子の cwd を見る。drop は担当の記録を消し、retake は別の token・持ち主に書き換える。stopped は、別の者として claim --holder-stopped を
+# 試し、終了コードと出力を .claim に残す
 LEASE_PEEK = textwrap.dedent(r'''
     if os.environ.get("FAKE_LEASE"):
         import subprocess as _sp
@@ -654,6 +655,11 @@ LEASE_PEEK = textwrap.dedent(r'''
             _l = json.load(open(_lease))
             _l.update(token="0" * 16, holder="someone else")
             open(_lease, "w").write(json.dumps(_l))
+        if os.environ["FAKE_LEASE"] == "stopped":
+            _c = _sp.run([sys.executable, "-B", os.environ["FAKE_WORK"], "claim", "--dir", os.environ.get("FAKE_LEASE_DIR") or os.getcwd(),
+                          "--holder", "someone else", "--holder-stopped", "利用者が、持ち主は利用枠の不足で止まったと言った"],
+                         capture_output=True, text=True, env={**os.environ, "BB_WRIT_STATE_DIR": os.environ["FAKE_STATE"]})
+            open(os.environ["FAKE_ARGS"] + ".claim", "w").write(json.dumps({"exit": _c.returncode, **json.loads(_c.stdout)}))
 ''')
 ORPHAN = textwrap.dedent(r'''
     open(os.environ["FAKE_ARGS"] + ".cli", "w").write(f"{os.getpid()} {os.getppid()}")  # 子の CLI（と dotenvx）
@@ -4540,6 +4546,21 @@ class TestLaunch(unittest.TestCase):
         self.assertEqual((rc, rec["status"], rec["lease"]["dir"]), (0, "ok", str(wt.resolve())), rec)
         self.assert_launcher_held(self.seen_lease(), "下の階層の書く子の実行中、作業ツリーの根で")
         self.assert_no_lease(wt, "下の階層の書く子が返った後")
+
+    def test_the_lease_of_a_running_writer_is_not_taken_even_when_the_holder_is_declared_stopped(self):
+        """書く子が書いている間は、利用者が持ち主は止まったと言ったときの claim --holder-stopped でも、launcher の担当を取らない（#95。
+        書く子は token を照らさずに書き続けるので、取ると、書く子が書いている間に別の担当が立つ）。launcher は子の後に担当を返せる。"""
+        _, wt = self.worktree("stopped")
+        rc, rec = self.run_launch("claude", extra=["--write"], cwd=wt, env_extra=self.lease_env("stopped"))
+        self.assertEqual((rc, rec["status"], rec["lease"]["released"]), (0, "ok", True), rec)
+        tried = json.loads(Path(str(self.args_file) + ".claim").read_text())
+        self.assertEqual((tried["exit"], tried["ok"]), (3, False), f"書く子の実行中に、宣言つきの claim が launcher の担当を取った: {tried}")
+        self.assertIn("launcher が書く子のために持つ担当", tried["reason"])
+        self.assertTrue(tried["holder"].startswith("launcher "), tried)
+        self.assertGreater(tried["expires_in_s"], 0)
+        self.assert_no_lease(wt, "書く子が返った後")
+        token = self.work("claim", "--dir", str(wt), "--holder", "t", "--holder-stopped", "止まったと言われた")[1]["token"]  # 返した後は取れる
+        self.work("release", "--dir", str(wt), "--token", token)
 
     def test_a_writer_does_not_start_when_the_lease_cannot_be_taken(self):
         """work.py の claim が拒否でなく失敗した（記録の置き場の lease.json がディレクトリで、終了コード 2）ときも、書く子を起動しない。"""

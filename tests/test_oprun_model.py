@@ -1,7 +1,7 @@
 """op run・監督役・操作ごとのロック・担当の約束（scripts/work.py）を状態機械に写し、モデルが写す段の交互実行と kill -9 を全部たどる。
 
 審査が 1 周に 1 つずつ交互実行を見つけ、そのたびに直していたため、このモデルが写す範囲は 1 回の全探索でたどる。
-範囲は担当 2・鍵 2・token 3。担当の期限切れはいつでも起こせる（実際の時間を写さない、保守的な写し方）。
+範囲は担当 2・鍵 2・token 3（launcher の書く子の担当も、同じ token の数から取る）。担当の期限切れはいつでも起こせる（実際の時間を写さない、保守的な写し方）。
 過去の修正を戻した版をフラグで作り、それぞれが反例を出すことも試す（一度も落ちたことのない検査は、何も確かめていない）。
 同じ修正を実物の work.py の写しに戻し、その不具合を見るテストが落ちることは、tests/test_replay.py が確かめる（フラグと 1 対 1）。
 TLA+ の同じモデル（TLC）とは、2026-11-15 の版（持ち主の照合が期限を見ない Issue #31 の変更）で、状態数（TLC_STATES）と、
@@ -14,6 +14,18 @@ b908b17・d5923ce を戻すフラグ 3 つを足した。TLC とは照らして�
 動作が、照らした版の動きを変えていない）。足したフラグの反例の動作の数は、TLC と照らしていない。足した分岐は、tests/test_replay.py の
 場面（test_work.py の test_a_second_op_run_right_after_the_first_begins_is_refused・test_only_external_begin_and_the_running_done_are_refused_while_running・
 test_refused_begin_does_not_run_the_command・test_failed_command_is_recorded_with_its_exit_code）が、今の work.py で通り、戻した写しで落ちる。
+2026-11-29 の版（#95）は、利用者が持ち主は止まったと言ったときの宣言つきの取り直し（ClaimStopped。claim・task resume の --holder-stopped）と、
+launcher が書く子のために印（--writer）を付けて持つ担当（LaunchClaim・WriterExit・LaunchRelease・LaunchRefused。状態の writer・wtok・mark）、
+約束 WriterKeepsLease と、印の検査・宣言の後の run_holder を戻すフラグ 2 つを足した。TLC とは照らしていない（その場で TLC を使えなかった）。
+宣言と launcher の取得は、照らした版の変数（担当の token と期限）を動かすので、写した数は TLC_STATES と同じにならない。代わりに、
+その 2 つの動作（SINCE_TLC）を起こさない版の、照らした変数へ写した数が TLC_STATES と同じことをテストで確かめる（ほかの足した値と
+分岐が、照らした版の動きを変えていない。その版の状態の数は、この版の前の MODELED_STATES の 222085 と同じだった）。足したフラグの反例は
+TLC と照らしていない。足した分岐は、tests/test_replay.py の場面（test_work.py の
+test_the_lease_the_launcher_holds_for_a_writer_is_not_taken_even_when_declared・test_a_declared_stopped_holder_does_not_take_the_lease_while_the_command_runs、
+test_parallel.py の test_resume_does_not_take_the_lease_the_launcher_holds_for_a_writer_even_when_declared）が、今の work.py で通り、戻した写しで落ちる。
+書く子が書いている間の印の担当は、期限が切れない（Expire を起こさない）と写す。launcher の取る期限は起動の上限に猶予を足した長さなので。
+上限（MAX_LEASE_MIN）で切られた長い起動と、launcher が KILL されて子が期限を越えて書く場合は写さない（launch.py の take_lease の守らない範囲）。
+launcher の子が token を照らさずに書くことは、書いている間に担当が launcher の token のままか（WriterKeepsLease）だけで見る。
 モデル（MODEL_PARTS の関数と、それが読む定数）を変えると、その本文のハッシュ（MODELED_MODEL）が変わって落ちる。全探索を通し、
 写した数が TLC_STATES のままかを見てから、MODELED_MODEL と MODELED_STATES を書き換える。写した数が変わる変更（照らした版の動きを
 変える変更）は、TLA+ のモデルに同じ変更を入れて TLC と照らしてから TLC_STATES も書き換える（TLC は CI に置かないので、照らし直したかは
@@ -41,7 +53,8 @@ run_holder が外れたロックのファイルを消すのは、モデルでは
 照合に拒否された op run のコマンド（RunRefused。d5923ce を戻した版だけで起きる）は、鍵も記録も持たない 1 つの外部操作として写す。
 写さない経路（ハッシュも掛けない。変えても、このテストは落ちない）: task_command（task start・resume の claim、cleanup の
 担当の削除。タスクの持ち主と閉じる側の間は tests/test_task_model.py が写す。claim_at の take_over が偽の拒否（--take-over の無い
-task resume が、期限が切れて MAX_LEASE_MIN 以内の担当を取らない）もそちらが写し、ここの Claim は dispatch の claim（take_over は真））・
+task resume が、期限が切れて MAX_LEASE_MIN 以内の担当を取らない）もそちらが写し、ここの Claim は dispatch の claim（take_over は真）。
+task resume の --holder-stopped は、ここの ClaimStopped と同じ claim_at の分岐）・
 current_lease・integrate の排他と照合、pending
 （外れたロックの片付けは run_holder として写す）、main の振り分け、シグナルの中継（supervise の 2 回目の fork）、記録の形式と
 壊れた記録、出力のファイル、ロックを開けない・読めないとき、op begin（op run を通さない）。
@@ -60,10 +73,10 @@ from model_tie import body, drift, fingerprint  # noqa: E402
 
 WORK = Path(__file__).resolve().parents[1] / "scripts" / "work.py"
 
-MODELED_AT = "aa81d74"
+MODELED_AT = "83d836b"
 TLC_STATES = 84981  # TLC と照らした版の状態数（TLC_FIELDS に写した数）
-MODELED_STATES = 222085
-MODELED_MODEL = "0bad1c49061cf3a4"
+MODELED_STATES = 404881
+MODELED_MODEL = "399a8e6ebad3d882"
 MODELED = {
     "read": "8372930316b7ee94",
     "write": "00c93a6aa7ceb1e8",
@@ -74,13 +87,13 @@ MODELED = {
     "alive": "f1f9574a8ad75670",
     "check_token": "6297f65bcd57f11c",
     "held_lease": "2e230a09eab2bcdd",
-    "claim_at": "d13a239d32440d08",
+    "claim_at": "4dc42e95fa88e42a",
     "run_holder": "ed7f517a536e94fd",
     "keep_lease": "1ff486dd87b26989",
     "op_run": "ec713203b25a8d89",
     "finish": "cac6b578315e4a7d",
     "supervise": "126b7e2bbc8b5c5a",
-    "dispatch": "7b2ce7ae7c39483f",
+    "dispatch": "5c05f6dc6f86da35",
 }
 
 
@@ -102,6 +115,8 @@ def model_fingerprint() -> str:
 #   left: 鍵ごとの、コマンドが残したプロセス（credential daemon など）が生きているか
 #   res: 鍵ごとの、done の記録の result（-・ok・fail・hand。hand は監督役でない者が書いたもの）
 #   stray: 照合に拒否された op run が走らせたコマンドの数（0 か 1。今のコードでは走らない）
+#   writer: launcher の書く子（none・writing・ended。ended は書き終えて、launcher が担当を返す前）
+#   wtok: launcher が書く子のために取った token（0 は無い）  mark: lease.json に書く子の印（writer）があるか
 
 AGENTS = ("a1", "a2")
 KEYS = ("k1", "k2")
@@ -110,12 +125,13 @@ LIMIT = 1_000_000  # 状態の数の上限（超えたら、たどり切れて�
 ALIVE = {"started", "waiting", "wrote"}  # 監督役が生きている段
 EXITED = ("ok", "fail")  # 終わったコマンドの終了コード
 FIELDS = ("lease_tok", "lease_alive", "next_tok", "tok_of", "rec", "lock_file", "holders", "oprun", "sup", "sup_tok", "cmd", "left",
-          "res", "stray")
+          "res", "stray", "writer", "wtok", "mark")
 TLC_FIELDS = FIELDS[:12]  # TLC と照らした版の変数（cmd の終わりは exited の 1 つ）
+SINCE_TLC = ("ClaimStopped", "LaunchClaim")  # TLC と照らした後に足した動作のうち、照らした版の変数の動きを変えるもの（#95）
 
 # 今のコードと、過去の修正を 1 つずつ戻した版。True が今のコード
 NOW = {"cmd_holds_lock": True, "done_lock_free": True, "claim_checks_run": True, "holder_by_token": True,
-       "run_blocks_ops": True, "run_after_check": True, "records_exit": True}
+       "run_blocks_ops": True, "run_after_check": True, "records_exit": True, "stopped_spares_writer": True, "stopped_checks_run": True}
 REVERTED = {
     # d1b5462: コマンド（とそれが残したもの）にもロックの fd を渡す（supervise の Popen の pass_fds）
     "cmd_holds_lock": "AtMostOneCmd",
@@ -131,13 +147,18 @@ REVERTED = {
     "run_after_check": "AtMostOneCmd",
     # d5923ce: done の result は、コマンドの実際の終了コード（supervise の exit {rc}）。戻すと、打った文字（ok）が残る
     "records_exit": "RecordIsTheExit",
+    # #95: --holder-stopped でも、launcher が書く子のために取った期限内の担当（writer の印）は取らない（claim_at）。戻すと、書く子が
+    # 書いている間に別の担当が立つ
+    "stopped_spares_writer": "WriterKeepsLease",
+    # #95: --holder-stopped でも、op run のコマンドが動いている間は取らない（claim_at の run_holder を宣言で飛ばさない）
+    "stopped_checks_run": "SupKeepsLease",
 }
 
 
 def init():
     per = lambda v: tuple(v for _ in KEYS)  # noqa: E731
     return (0, False, 1, tuple(0 for _ in AGENTS), per("none"), per(False), per(frozenset()), per("none"), per("none"),
-            per(0), per("none"), per(False), per("-"), 0)
+            per(0), per("none"), per(False), per("-"), 0, "none", 0, False)
 
 
 def upd(t, i, v):
@@ -152,7 +173,7 @@ def held_key(s, k, f):
 
 def successors(s, f):
     """(動作, 次の状態) を返す。動作は (名前, 担当か鍵の番号…)。Claim だけは (名前, 担当, 払い出す token)。"""
-    lease_tok, lease_alive, next_tok, tok_of, rec, lock_file, holders, oprun, sup, sup_tok, cmd, left, res, stray = s
+    lease_tok, lease_alive, next_tok, tok_of, rec, lock_file, holders, oprun, sup, sup_tok, cmd, left, res, stray, writer, wtok, mark = s
     mutex = "wrote" in sup  # 作業場所の排他（locked(r)）。監督役が done を書いてからロックのファイルを消すまで持つ
     held = any(held_key(s, k, f) for k in range(len(KEYS)))
     blocked = held and f["run_blocks_ops"]  # op_run・dispatch の run_holder による拒否
@@ -161,12 +182,20 @@ def successors(s, f):
         d = dict(zip(FIELDS, s))
         d.update(kw)
         return tuple(d[n] for n in FIELDS)
-    if lease_alive:  # 時間が過ぎて担当が切れる（keep_lease の延長が間に合わない場合を含む）
+    # 時間が過ぎて担当が切れる（keep_lease の延長が間に合わない場合を含む）。書く子が書いている間の印の担当は切れない（take_lease の
+    # 期限は起動の上限に猶予を足した長さ。上限で切られた長い起動と、launcher が KILL されて子が上限を越えて書く場合は写さない）
+    if lease_alive and not (mark and writer == "writing"):
         yield ("Expire",), mk(lease_alive=False)
+    run_ok = not f["claim_checks_run"] or not held  # claim_at の run_holder
     for a in range(len(AGENTS)):
         live = (lease_alive or f["holder_by_token"]) and lease_tok != 0 and tok_of[a] == lease_tok  # held_lease・check_token
-        if not mutex and not lease_alive and next_tok <= MAX_TOK and (not f["claim_checks_run"] or not held):  # claim_at
-            yield ("Claim", a, next_tok), mk(lease_tok=next_tok, lease_alive=True, next_tok=next_tok + 1, tok_of=upd(tok_of, a, next_tok))
+        if not mutex and not lease_alive and next_tok <= MAX_TOK and run_ok:  # claim_at。期限の切れた担当は印を見ない
+            yield ("Claim", a, next_tok), mk(lease_tok=next_tok, lease_alive=True, next_tok=next_tok + 1, tok_of=upd(tok_of, a, next_tok),
+                                             mark=False)
+        # claim_at の --holder-stopped（利用者が、持ち主は止まったと言った）。期限内の担当も取る。印の担当と、op run の実行中は取らない
+        if not mutex and lease_alive and next_tok <= MAX_TOK and not (mark and f["stopped_spares_writer"]) and (
+                run_ok or not f["stopped_checks_run"]):
+            yield ("ClaimStopped", a, next_tok), mk(lease_tok=next_tok, next_tok=next_tok + 1, tok_of=upd(tok_of, a, next_tok), mark=False)
         if not mutex and live and not held:  # dispatch の release
             yield ("Release", a), mk(lease_tok=0, lease_alive=False)
         if not mutex and live and not lease_alive:  # dispatch の renew。生きた担当の renew は、モデルでは状態を変えない
@@ -184,6 +213,17 @@ def successors(s, f):
                 yield ("ManualDone", a, k), mk(rec=upd(rec, k, "done"), res=upd(res, k, "hand"))
     if stray:
         yield ("StrayExit",), mk(stray=0)
+    # launcher の書く子（take_lease・give_back_lease）。担当は印つきの claim で取る（宣言は付けない）。子は token を照らさずに書く
+    if not mutex and writer == "none" and not lease_alive and next_tok <= MAX_TOK and run_ok:
+        yield ("LaunchClaim", next_tok), mk(lease_tok=next_tok, lease_alive=True, next_tok=next_tok + 1, writer="writing", wtok=next_tok,
+                                            mark=True)
+    if writer == "writing":
+        yield ("WriterExit",), mk(writer="ended")
+    if not mutex and writer == "ended":  # dispatch の release。token が違う（取り直された）か op run が動いていれば拒否され、担当は残る
+        if lease_tok == wtok and (lease_alive or f["holder_by_token"]) and not held:
+            yield ("LaunchRelease",), mk(lease_tok=0, lease_alive=False, mark=False, writer="none", wtok=0)
+        else:
+            yield ("LaunchRefused",), mk(writer="none", wtok=0)
     for k in range(len(KEYS)):
         h = holders[k]
         hold = f["cmd_holds_lock"] and lock_file[k]  # コマンドとそれが残したものが、ロックの fd を受け継ぐか
@@ -222,7 +262,7 @@ def successors(s, f):
 
 def violated(s, f):
     """破れた不変条件の名前（無ければ None）。"""
-    lease_tok, lease_alive, next_tok, tok_of, rec, lock_file, holders, oprun, sup, sup_tok, cmd, left, res, stray = s
+    lease_tok, lease_alive, next_tok, tok_of, rec, lock_file, holders, oprun, sup, sup_tok, cmd, left, res, stray, writer, wtok, mark = s
     n = range(len(KEYS))
     # 同じ作業場所で、外部操作が同時に 2 つ走らない（後任が終わっていない操作をやり直さない）
     if sum(c == "running" for c in cmd) + stray > 1:
@@ -230,6 +270,9 @@ def violated(s, f):
     # 監督役が書いた done の result は、そのコマンドの実際の終了コード（失敗した push を ok と記録しない）
     if any(rec[k] == "done" and res[k] in EXITED and res[k] != cmd[k] for k in n):
         return "RecordIsTheExit"
+    # launcher の書く子が書いている間、担当は launcher の token のまま（書く子は token を照らさずに書くので、別の担当が立つと二重に書く）
+    if writer == "writing" and lease_tok != wtok:
+        return "WriterKeepsLease"
     # 監督役が生きている間、担当はその監督役の token のまま（done を書ける）
     if any(sup[k] in ("started", "waiting") and lease_tok != sup_tok[k] for k in n):
         return "SupKeepsLease"
@@ -260,8 +303,9 @@ def tlc_view(s):
     return tuple(d[n] for n in TLC_FIELDS)
 
 
-def check(f, seen=None):
-    """幅優先で全部たどる。(破れた不変条件か None, 数えた状態の数, 最短の反例の動作の列)。seen を渡すと、たどった状態を足す。"""
+def check(f, seen=None, without=()):
+    """幅優先で全部たどる。(破れた不変条件か None, 数えた状態の数, 最短の反例の動作の列)。seen を渡すと、たどった状態を足す。
+    without に挙げた名前の動作は起こさない。"""
     s0 = init()
     parent = {s0: None}
     q = deque([s0])
@@ -275,6 +319,8 @@ def check(f, seen=None):
                 trace.append(step)
             return bad, len(parent), trace[::-1]
         for step, t in successors(s, f):
+            if step[0] in without:
+                continue
             if t not in parent:
                 parent[t] = (s, step)
                 q.append(t)
@@ -288,6 +334,11 @@ def check(f, seen=None):
 STEPS = {  # work.py の言葉で。文の言い回しはテストしない（番号付きの手順で出ることだけを試す）
     "Expire": "担当の期限が切れる（延長が間に合わない）",
     "Claim": "{a} が担当を取る（claim_at。token {t}）",
+    "ClaimStopped": "{a} が、利用者に持ち主は止まったと言われて、期限内の担当を取る（claim_at の --holder-stopped。token {t}）",
+    "LaunchClaim": "launcher が書く子のために、印を付けて担当を取り、書く子を起こす（take_lease の claim --writer。token {t}）",
+    "WriterExit": "launcher の書く子が書き終える",
+    "LaunchRelease": "launcher が担当を返す（give_back_lease の release）",
+    "LaunchRefused": "launcher の release が拒否される（取り直された・op run が動いている）",
     "Release": "{a} が担当を手放す（dispatch の release）",
     "Renew": "{a} が切れた担当を延ばす（dispatch の renew。記録の token が同じ）",
     "OpRunBegin": "{a} が鍵 {k} で op run を始める（op_run の排他の中で begun を書き、ロックのファイルを作って flock を持つ）",
@@ -312,6 +363,7 @@ STEPS = {  # work.py の言葉で。文の言い回しはテストしない（�
 MEANING = {
     "AtMostOneCmd": "同じ作業場所で、外部操作が同時に 2 つ走った",
     "RecordIsTheExit": "監督役が書いた done の result が、コマンドの実際の終了コードと違う",
+    "WriterKeepsLease": "launcher の書く子が書いている間に、担当が launcher の token でなくなった（別の担当が立ち、二重に書く）",
     "SupKeepsLease": "監督役が生きているのに、担当がその監督役の token でなくなった（done を書けない）",
     "BlockedOnlyWhileWorking": "終わっていない外部操作が無いのに、作業場所が止まった（run_holder が数え続ける）",
     "HolderKeepsAccess": "誰も取り直していないのに、記録の token の持ち主が手放す・延ばす・op run を始める・閉じるのどれかをできない"
@@ -323,10 +375,12 @@ def story(bad, trace):
     """反例を、番号付きの手順の文にする。"""
     rows = []
     for i, (name, *args) in enumerate(trace, 1):
-        by_agent = name in ("Claim", "Release", "Renew", "OpRunBegin", "OpRunKilledInBegin", "ManualDone", "RunRefused")  # 動作の引数は (担当, token)・(担当, 鍵)・(担当,)・(鍵,)・()
+        by_agent = name in ("Claim", "ClaimStopped", "Release", "Renew", "OpRunBegin", "OpRunKilledInBegin", "ManualDone", "RunRefused")  # 動作の引数は (担当, token)・(担当, 鍵)・(担当,)・(token,)・(鍵,)・()
         who = {"a": AGENTS[args[0]]} if by_agent else {}
-        if name == "Claim":
+        if name in ("Claim", "ClaimStopped"):
             who["t"] = args[1]
+        elif name == "LaunchClaim":
+            who["t"] = args[0]
         elif len(args) > by_agent:
             who["k"] = KEYS[args[-1]]
         rows.append(f"{i}. " + STEPS[name].format(**who))
@@ -344,7 +398,9 @@ class TestOpRunModel(unittest.TestCase):
         self.assertIsNone(bad, f"{n} 状態をたどって反例。scripts/work.py か、モデルの写し方を直す:\n" + (story(bad, trace) if bad else ""))
 
     def test_the_model_is_the_one_checked_against_tlc(self):
-        self.assertEqual(len({tlc_view(s) for s in self.seen}), TLC_STATES,
+        before = set()
+        check(NOW, before, without=SINCE_TLC)  # TLC と照らした後に足した、照らした版の変数を動かす動作を除いた版
+        self.assertEqual(len({tlc_view(s) for s in before}), TLC_STATES,
                          "TLC と照らした変数へ写した状態の数が、TLC と照らした数と違う（足した値や動作が、照らした版の動きを変えた）。"
                          "意図した変更なら、TLA+ のモデルに同じ変更を入れて TLC と照らしてから TLC_STATES を書き換える（tests/test_oprun_model.py の冒頭）")
         self.assertEqual(self.now[1], MODELED_STATES, "モデルの状態数が、見直した数と違う。モデルを変えたなら、写した数を見てから "
@@ -370,6 +426,15 @@ class TestOpRunModel(unittest.TestCase):
         self.assertIn("kill -9", text)
         self.assertIn("鍵 k1", text)
         self.assertIn("a1 が担当を取る（claim_at。token 1）", text)
+
+    def test_without_the_mark_check_a_declared_claim_takes_the_lease_while_the_writer_writes(self):
+        """印の検査を戻すと（#95 の前の形に宣言だけを足した版）、launcher の書く子が書いている間に、宣言つきの claim が別の担当を立てる。"""
+        bad, _, trace = check({**NOW, "stopped_spares_writer": False})
+        self.assertEqual(bad, "WriterKeepsLease")
+        names = [step[0] for step in trace]
+        self.assertLess(names.index("LaunchClaim"), names.index("ClaimStopped"))
+        self.assertNotIn("WriterExit", names)
+        self.assertIn("claim_at の --holder-stopped", story(bad, trace))
 
     def test_the_model_was_checked_against_the_current_code(self):
         changed = drift(WORK.read_text(encoding="utf-8"), MODELED)
