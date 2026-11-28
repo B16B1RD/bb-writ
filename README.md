@@ -100,14 +100,14 @@ Claude Code では、入口 `bb-writ` と探索の入口 `unknowns` は、Fable 
 入口が止まったとき、どう見えるか：
 
 - エラーの文：Claude Code が入口のモデルを解決できないときは、`There's an issue with the selected model (<名前>). It may not exist or you may not have access to it.` で始まる文になる。利用枠が尽きたときの文は、これと同じとは限らない。
-- 対話：入口 `bb-writ` の指揮者が失敗して終わると、親のセッションが、失敗したことと次の手を伝えて止まる。次の手は、本体を名前で呼ぶか、入口を呼び直すかの 2 つ。案内の hook（`scripts/conductor_hint.py`）と入口の説明が、親にそう求める。ただし、従うかは親のモデルしだい。親が依頼を自分で進め始めたら、止めて、次の手を自分で打つ。親が進めた分には、作業場所の確保も検証も掛からない。
+- 対話：入口 `bb-writ` の指揮者が失敗して終わると、親のセッションが、失敗したことと次の手を伝えて止まる。次の手は、本体を名前で呼ぶか、入口を呼び直すかの 2 つ（どちらの依頼にも、前の指揮者が失敗で止まったことを書く。続きのセッションが、止まった指揮者の担当を `--holder-stopped` で引き取る根拠になる）。案内の hook（`scripts/conductor_hint.py`）と入口の説明が、親にそう求める。ただし、従うかは親のモデルしだい。親が依頼を自分で進め始めたら、止めて、次の手を自分で打つ。親が進めた分には、作業場所の確保も検証も掛からない。
 - 対話で、探索の入口 `unknowns` の子がモデルのエラーで失敗したとき：hook は、この失敗を見分けない。`unknowns` の説明が、本体を名前で呼ぶよう伝えることを親に求める。
 - 非対話の実行（`claude -p`）：エラーの文が結果として返るだけで、仕事は進まない。
 
 本体を呼ばなくてよいとき：
 
 - Claude Code の設定の `availableModels`（使えるモデルの一覧）が Fable を外しているとき：入口は止まらず、指揮者は代わりのモデルで動く（この動きと代わりのモデルの選び方は、公式の文書の [Restrict model selection](https://code.claude.com/docs/en/model-config#restrict-model-selection) と [When an allowlist blocks a subagent model](https://code.claude.com/docs/en/sub-agents#when-an-allowlist-blocks-a-subagent-model) の節）。
-- 混雑や通信など一時的なエラーで指揮者が失敗したとき：本体を呼ばずに、入口を呼び直す。
+- 混雑や通信など一時的なエラーで指揮者が失敗したとき：本体を呼ばずに、入口を呼び直す（依頼に、前の指揮者が失敗で止まったことを書く）。
 - bb-writ が立てる子が Fable を使えないとき：動きは [`delegate`](skills/delegate/SKILL.md) の「モデルと effort」に、確かめた範囲は[専用ログインの細部](docs/dedicated-login.md#子が-fable-を使えないとき)にある。
 
 どこまで確かめたか：

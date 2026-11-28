@@ -66,18 +66,21 @@ class TestWork(unittest.TestCase):
         self.assertEqual((rc, b["holder"]), (3, "A"))
 
     def test_a_live_lease_is_refused_without_the_declaration_and_names_the_way_to_take_it(self):
-        """宣言の無い claim は、期限内の担当を今までどおり拒み（3）、残りの秒数と、利用者が持ち主は止まったと言ったときだけ取る手段を出す（#95）。"""
+        """宣言の無い claim は、期限内の担当を今までどおり拒み（3）、残りの秒数と今の担当の previous を出す。利用者が持ち主は止まったと
+        言ったときだけ取る手段は、reason でなく how に出す（launcher は reason を自分の拒否の文に載せ、「release してから立てる」と並ぶので。#95）。"""
         self.w("claim", "--holder", "A")
         rc, b = self.w("claim", "--holder", "B")
-        self.assertEqual((rc, b["ok"], b["holder"]), (3, False, "A"), b)
+        self.assertEqual(rc, 3, b)
+        self.assertEqual((b["ok"], b["holder"], b["previous"]), (False, "A", None), b)
         self.assertGreater(b["expires_in_s"], 19 * 60)
         self.assertIn("生きた担当がいる", b["reason"])  # playbook-session-pickup が引く
-        self.assertIn("--holder-stopped <理由>", b["reason"])
-        self.assertIn("そうでなければ期限を待つ", b["reason"])
+        self.assertNotIn("--holder-stopped", b["reason"])
+        self.assertIn("--holder-stopped", b["how"])
 
     def test_a_declared_stopped_holder_gives_up_a_live_lease(self):
         """利用者が持ち主は止まったと言ったときの claim --holder-stopped は、期限内の担当を取り、理由を previous に残す。元の持ち主の
-        renew・release・op は token の照合で拒まれる（読み取り専用の子を待っていただけの持ち主を誤って取っても、その持ち主は止まる。#95）。"""
+        次の renew・release・op は token の照合で拒まれる（読み取り専用の子を待っていただけの持ち主を誤って取ったときに、その持ち主が
+        次に token を照らす操作で止まる。#95）。"""
         rc, a = self.w("claim", "--holder", "A")
         why = "利用者が、前の指揮者は利用枠の不足で止まったと言った"
         rc, b = self.w("claim", "--holder", "B", "--holder-stopped", f"  {why} ")
@@ -92,29 +95,43 @@ class TestWork(unittest.TestCase):
         self.assertEqual(self.w("renew", "--token", b["token"])[0], 0)
         self.assertEqual(self.w("release", "--token", b["token"])[0], 0)
 
+    def test_a_second_declaration_takes_the_lease_the_first_declaration_just_took(self):
+        """守らない範囲を、意図した振る舞いとして示す: 宣言は、どの持ち主についての言葉かを照らさないので、同じ言葉を受けた 2 つ目の
+        セッション（C）は、1 つ目（B）が宣言で取りたての担当も取る。取る前の宣言なしの拒否の previous に B の宣言が見えるので、
+        取る側はそれで見分ける（#95）。取られた B の token の renew は拒まれる。"""
+        self.w("claim", "--holder", "A")
+        why = "利用者が、A は止まったと言った"
+        rc, b = self.w("claim", "--holder", "B", "--holder-stopped", why)
+        self.assertEqual(rc, 0, b)
+        rc, seen = self.w("claim", "--holder", "C")
+        self.assertEqual(rc, 3, seen)
+        self.assertEqual((seen["holder"], seen["previous"]["holder"], seen["previous"]["stopped"]), ("B", "A", why), seen)
+        rc, c = self.w("claim", "--holder", "C", "--holder-stopped", why)
+        self.assertEqual(rc, 0, c)
+        self.assertEqual(c["previous"]["holder"], "B")
+        self.assertEqual(self.w("renew", "--token", b["token"])[0], 3)
+
     def test_the_lease_the_launcher_holds_for_a_writer_is_not_taken_even_when_declared(self):
         """launcher が書く子のために取った担当（--writer の印）は、期限内なら --holder-stopped でも取らない（書く子は token を照らさずに
-        書き続ける。#95）。理由に、書く子が動いている間は取れないこと・launcher が返すことと、残りの秒数を出す。期限が切れた後は、
-        印を見ずに今までどおり取れ、取った担当に印は残らない。"""
+        書き続ける。#95）。延ばしても同じ。期限が切れた後は、印を見ずに今までどおり取れ、宣言なしで取った担当は印も宣言も持たない。"""
         rc, a = self.w("claim", "--holder", "launcher x", "--writer")
-        record = next((Path(self.tmp.name) / "state" / "work").glob("wt-*")) / "lease.json"
-        self.assertIs(json.loads(record.read_text())["writer"], True)
-        self.assertEqual(self.w("renew", "--token", a["token"])[0], 0)
-        self.assertIs(json.loads(record.read_text())["writer"], True)  # 延ばしても印は残る
-        for declared in ((), ("--holder-stopped", "利用者が、持ち主は止まったと言った")):
-            with self.subTest(declared=declared):
-                rc, b = self.w("claim", "--holder", "B", *declared)
-                self.assertEqual((rc, b["ok"], b["holder"]), (3, False, "launcher x"), b)
-                self.assertIn("launcher が書く子のために持つ担当", b["reason"])
-                self.assertIn("動いている間は --holder-stopped でも取らない", b["reason"])
-                self.assertIn("子が終われば返す", b["reason"])
+        self.assertEqual(rc, 0, a)
+        declared = ("--holder-stopped", "利用者が、持ち主は止まったと言った")
+        for when, args in (("取った後", ()), ("取った後", declared), ("延ばした後", declared)):
+            if when == "延ばした後":
+                self.assertEqual(self.w("renew", "--token", a["token"])[0], 0)
+            with self.subTest(when=when, declared=bool(args)):
+                rc, b = self.w("claim", "--holder", "B", *args)
+                self.assertEqual(rc, 3, f"{when}、印の担当を{'宣言つき' if args else '宣言なし'}の claim が取った: {b}")
+                self.assertEqual((b["ok"], b["holder"]), (False, "launcher x"), b)
+                self.assertIn("launcher が書く子のために持つ担当", b["reason"])  # playbook-session-pickup が引く
                 self.assertGreater(b["expires_in_s"], 19 * 60)
         self.expire()
         rc, b = self.w("claim", "--holder", "B")
         self.assertEqual(rc, 0, b)
-        self.assertNotIn("writer", json.loads(record.read_text()))
+        self.assertNotIn("stopped", b["previous"], "宣言なしで取ったのに、previous に宣言の理由がある")
         rc, c = self.w("claim", "--holder", "C", "--holder-stopped", "利用者が、B は止まったと言った")
-        self.assertEqual(rc, 0, c)
+        self.assertEqual(rc, 0, f"宣言なしで取り直した担当に、印が残った: {c}")
 
     def test_an_empty_reason_for_the_declaration_is_refused(self):
         """--holder-stopped の理由が空（空白だけ）なら、取らずに 2 で返す。"""
@@ -123,7 +140,6 @@ class TestWork(unittest.TestCase):
             with self.subTest(why=why):
                 rc, b = self.w("claim", "--holder", "B", "--holder-stopped", why)
                 self.assertEqual((rc, b["ok"]), (2, False), b)
-                self.assertIn("--holder-stopped の後に", b["reason"])
         self.assertEqual(self.w("status")[1]["holder"], "A")
         self.assertEqual(self.w("renew", "--token", a["token"])[0], 0)
 
@@ -2577,11 +2593,12 @@ class TestOpRun(unittest.TestCase):
         self.assertEqual(self.w("claim", "--dir", str(self.wt), "--holder", "B")[0], 0)  # 終われば取れる
 
     def test_a_declared_stopped_holder_does_not_take_the_lease_while_the_command_runs(self):
-        """op run のコマンドが動いている間は、利用者が持ち主は止まったと言ったときの claim --holder-stopped でも取らない（コマンドは token を
-        照らさずに外部操作を続け、取ると終わっていない操作をやり直せる。#95）。期限内でも、手放した後・切れた後でも同じ。"""
+        """op run のコマンドが動いている間は、利用者が持ち主は止まったと言ったときの claim --holder-stopped でも取らず、理由に op run の
+        実行中を名指す（コマンドは token を照らさずに外部操作を続け、取ると終わっていない操作をやり直せる。#95）。期限内でも、手放した後・
+        切れた後でも同じ。"""
         tok = self.claim()
-        claim = (f"subprocess.run([sys.executable, {str(WORK)!r}, 'claim', '--dir', {str(self.wt)!r}, '--holder', 'B', '--holder-stopped', "
-                 "'利用者が、持ち主は止まったと言った'], capture_output=True).returncode")
+        claim = (f"(lambda p: str(p.returncode) + ' ' + json.loads(p.stdout)['reason'])(subprocess.run([sys.executable, {str(WORK)!r}, 'claim', "
+                 f"'--dir', {str(self.wt)!r}, '--holder', 'B', '--holder-stopped', '利用者が、持ち主は止まったと言った'], capture_output=True, text=True))")
         body = ("import json, os, subprocess, sys, time; f = " + repr(str(self.lease_file())) + "; "
                 f"print('while live', {claim}); "
                 f"print('release', subprocess.run([sys.executable, {str(WORK)!r}, 'release', '--dir', {str(self.wt)!r}, '--token', {tok!r}], capture_output=True).returncode); "
@@ -2590,8 +2607,9 @@ class TestOpRun(unittest.TestCase):
                 f"print('after expiry', {claim})")
         rc, r = self.run_op(tok, "push:feat@1", "--reviewed", self.head(), *self.script(body))
         said = r["output"] if "output" in r else r["op"]["result"]
-        for line in ("while live 3", "release 4", "after release 3", "after expiry 3"):
-            self.assertIn(line, said)
+        for when in ("while live", "after release", "after expiry"):
+            self.assertIn(f"{when} 3 op run の外部操作がまだ動いている", said)  # playbook-session-pickup が引く
+        self.assertIn("release 4", said)
         self.assertEqual(self.w("claim", "--dir", str(self.wt), "--holder", "B", "--holder-stopped", "止まったと言われた")[0], 0)  # 終われば取れる
 
     def test_the_lease_of_another_token_is_not_extended(self):

@@ -191,6 +191,7 @@ class TestConductorHint(unittest.TestCase):
         failed = ctx(notice(CONDUCTOR, "failed"))
         self.assertIn(FAIL, failed)
         self.assertIn("/bb-writ:conduct", failed)
+        self.assertIn("前の指揮者が失敗で止まったことを書く", failed)  # 続きのセッションが --holder-stopped で引き取る根拠（#95）
         self.assertNotIn(USUAL, failed)  # いつもの案内の代わり
         for name, prompt, want in (
                 ("入口でない子の失敗", notice(other, "failed"), USUAL),

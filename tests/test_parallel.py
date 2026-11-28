@@ -2218,7 +2218,7 @@ class TestParallel(unittest.TestCase):
         a = self.start()
         head = self.change(a, 'a')
         refused = self.w('task', 'resume', '--dir', self.repo, '--task', a['task'], '--holder', 'Codex', '--take-over', code=3)
-        self.assertIn('--holder-stopped <理由>', refused['reason'])
+        self.assertIn('--holder-stopped', refused['how'])
         self.assertGreater(refused['expires_in_s'], 0)
         for why in ('', '  '):
             self.w('task', 'resume', '--dir', self.repo, '--task', a['task'], '--holder', 'Codex', '--holder-stopped', why, code=2)
@@ -2235,15 +2235,18 @@ class TestParallel(unittest.TestCase):
         self.assertTrue(Path(a['dir']).is_dir())
 
     def test_resume_does_not_take_the_lease_the_launcher_holds_for_a_writer_even_when_declared(self):
-        """launcher が書く子のために取った期限内の担当（--writer の印）は、task resume --holder-stopped でも取らない（#95）。"""
+        """launcher が書く子のために取った期限内の担当（--writer の印）は、task resume --holder-stopped でも、--take-over の有り無しに
+        かかわらず取らない（#95）。"""
         a = self.start()
         self.w('release', '--dir', a['dir'], '--token', a['token'])
         self.w('claim', '--dir', a['dir'], '--holder', 'launcher x', '--writer')
-        refused = self.w('task', 'resume', '--dir', self.repo, '--task', a['task'], '--holder', 'Codex', '--take-over',
-                         '--holder-stopped', '利用者が、持ち主は止まったと言った', code=3)
-        self.assertIn('launcher が書く子のために持つ担当', refused['reason'])
-        self.assertEqual((refused['holder'], refused['expires_in_s'] > 0), ('launcher x', True), refused)
-        self.assertEqual(self.w('status', '--dir', a['dir'])['holder'], 'launcher x')
+        for take_over in ([], ['--take-over']):
+            with self.subTest(take_over=take_over):
+                refused = self.w('task', 'resume', '--dir', self.repo, '--task', a['task'], '--holder', 'Codex', *take_over,
+                                 '--holder-stopped', '利用者が、持ち主は止まったと言った', code=3)
+                self.assertIn('launcher が書く子のために持つ担当', refused['reason'])
+                self.assertEqual((refused['holder'], refused['expires_in_s'] > 0), ('launcher x', True), refused)
+                self.assertEqual(self.w('status', '--dir', a['dir'])['holder'], 'launcher x')
 
     def test_a_session_that_took_over_a_recently_expired_task_can_close_it(self):
         """unclosed に出さないだけで、止まった持ち主の続きを task resume --take-over で引き受けたセッションは、期限が切れて

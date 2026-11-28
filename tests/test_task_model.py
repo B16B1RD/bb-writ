@@ -73,17 +73,17 @@ from model_tie import drift  # noqa: E402
 
 WORK = Path(__file__).resolve().parents[1] / "scripts" / "work.py"
 
-MODELED_AT = "83d836b"
+MODELED_AT = "6dc32a0"
 MODELED = {
     "alive": "f1f9574a8ad75670",
     "maybe_waiting": "b5093f786995e028",
     "held_lease": "2e230a09eab2bcdd",
     "check_token": "6297f65bcd57f11c",
     "current_lease": "647f2e51dedbbfd9",
-    "claim_at": "4dc42e95fa88e42a",
+    "claim_at": "cdb5a91e02d9a89c",
     "unclosed_tasks": "c1b08c620e752898",
     "task_command": "b80ba8fbf9a87335",
-    "integrate": "f9f69450d3148b97",
+    "integrate": "b3a608da70237350",
     "dispatch": "5c05f6dc6f86da35",
 }
 

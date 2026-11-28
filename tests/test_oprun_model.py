@@ -26,6 +26,8 @@ test_parallel.py の test_resume_does_not_take_the_lease_the_launcher_holds_for_
 書く子が書いている間の印の担当は、期限が切れない（Expire を起こさない）と写す。launcher の取る期限は起動の上限に猶予を足した長さなので。
 上限（MAX_LEASE_MIN）で切られた長い起動と、launcher が KILL されて子が期限を越えて書く場合は写さない（launch.py の take_lease の守らない範囲）。
 launcher の子が token を照らさずに書くことは、書いている間に担当が launcher の token のままか（WriterKeepsLease）だけで見る。
+守らない範囲: 取り直し（宣言つきも、ふつうも）が印を消すことと、launcher が返すときの token の照合は、モデルが印（mark）と token（wtok）を
+状態に持つが、どの約束も見ない（外しても反例が出ないことを、2026-11-29 に確かめた）。写した関数の本文のハッシュだけが守る。
 モデル（MODEL_PARTS の関数と、それが読む定数）を変えると、その本文のハッシュ（MODELED_MODEL）が変わって落ちる。全探索を通し、
 写した数が TLC_STATES のままかを見てから、MODELED_MODEL と MODELED_STATES を書き換える。写した数が変わる変更（照らした版の動きを
 変える変更）は、TLA+ のモデルに同じ変更を入れて TLC と照らしてから TLC_STATES も書き換える（TLC は CI に置かないので、照らし直したかは
@@ -73,7 +75,7 @@ from model_tie import body, drift, fingerprint  # noqa: E402
 
 WORK = Path(__file__).resolve().parents[1] / "scripts" / "work.py"
 
-MODELED_AT = "83d836b"
+MODELED_AT = "6dc32a0"
 TLC_STATES = 84981  # TLC と照らした版の状態数（TLC_FIELDS に写した数）
 MODELED_STATES = 404881
 MODELED_MODEL = "399a8e6ebad3d882"
@@ -87,7 +89,7 @@ MODELED = {
     "alive": "f1f9574a8ad75670",
     "check_token": "6297f65bcd57f11c",
     "held_lease": "2e230a09eab2bcdd",
-    "claim_at": "4dc42e95fa88e42a",
+    "claim_at": "cdb5a91e02d9a89c",
     "run_holder": "ed7f517a536e94fd",
     "keep_lease": "1ff486dd87b26989",
     "op_run": "ec713203b25a8d89",

@@ -4539,6 +4539,7 @@ class TestLaunch(unittest.TestCase):
                 self.assertIn("release してから立てる", rec["problems"][0])
                 self.assertIn("秒で切れる", rec["problems"][0])
                 self.assertIn("--resume で断られたら", rec["problems"][0])
+                self.assertNotIn("--holder-stopped", rec["problems"][0])  # release してから立てる場面に、引き取る手段を並べない（#95）
                 self.assertEqual(self.work("status", "--dir", str(wt))[1]["holder"], "claude conductor-x")
         self.work("renew", "--dir", str(wt), "--token", token)  # 担当の token は前のまま
         self.work("release", "--dir", str(wt), "--token", token)
@@ -4554,7 +4555,7 @@ class TestLaunch(unittest.TestCase):
         rc, rec = self.run_launch("claude", extra=["--write"], cwd=wt, env_extra=self.lease_env("stopped"))
         self.assertEqual((rc, rec["status"], rec["lease"]["released"]), (0, "ok", True), rec)
         tried = json.loads(Path(str(self.args_file) + ".claim").read_text())
-        self.assertEqual((tried["exit"], tried["ok"]), (3, False), f"書く子の実行中に、宣言つきの claim が launcher の担当を取った: {tried}")
+        self.assertEqual(tried["exit"], 3, f"書く子の実行中に、宣言つきの claim が launcher の担当を取った: {tried}")
         self.assertIn("launcher が書く子のために持つ担当", tried["reason"])
         self.assertTrue(tried["holder"].startswith("launcher "), tried)
         self.assertGreater(tried["expires_in_s"], 0)

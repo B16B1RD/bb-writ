@@ -4,7 +4,7 @@
   work.py claim   --dir <作業場所> [--holder <誰か>] [--lease <分>] [--holder-stopped <理由>] → token を返す。生きた担当がいるか、コマンドが終わっていない
                      op run があれば拒否（終了コード 3）。--holder-stopped（利用者が、持ち主は止まったと言ったとき・失敗の知らせの後に続きを頼んだときだけ。
                      理由は、利用者の言葉か見た失敗の知らせ。空なら 2）は、生きた担当も取り、新しい担当の previous の stopped に理由を残す。
-                     ただし launcher が書く子のために取った担当（--writer。launcher だけが付ける。記録の writer）は、期限の内なら取らない
+                     ただし launcher が書く子のために取った担当（launcher の take_lease が --writer で付ける。記録の writer）は、期限の内なら取らない
                      （書く子は token を照らさずに書き続ける）。op run のコマンドが動いている間も取らない
   work.py renew   --dir <作業場所> --token <t> [--lease <分>]          → 引き継がれていれば拒否（3）。旧担当はここで止まる
   work.py release --dir <作業場所> --token <t>                         → コマンドが終わっていない op run があれば拒否（4）
@@ -724,13 +724,15 @@ def out(obj, code=0):
 
 
 MAX_LEASE_MIN = 24 * 60
-HOLDER_STOPPED = ('期限内の担当も取る（利用者が、持ち主は止まったと言ったとき・失敗の知らせの後に続きを頼んだときだけ。理由は、利用者の言葉か'
-                  '見た失敗の知らせ。記録や担当が残っていただけなら付けない）。launcher が書く子のために持つ担当と、op run の実行中は取らない')
+HOLDER_STOPPED = ('期限の内の担当も、期限が切れて 24 時間以内の担当も取る（利用者が、持ち主は止まったと言ったとき・失敗の知らせの後に続きを'
+                  '頼んだときだけ。理由は、利用者の言葉か見た失敗の知らせ。記録や担当が残っていただけなら付けない）。launcher が書く子のために'
+                  '持つ期限内の担当と、op run の実行中は取らない')
 
 
 def alive(lease, now):
     """期限内の担当か。書く子は作業場所の記録に書けるので、上限を超える期限や壊れた値の担当は切れたものとみなす
-    （期限を遠い将来にされると、親が担当を取り直せなくなる）。期限内の担当は、宣言（claim_at の stopped）が無ければ取らない。"""
+    （期限を遠い将来にされると、親が担当を取り直せなくなる）。claim_at は、期限内の担当を、宣言（stopped）が無ければ取らず、
+    writer の印があれば宣言があっても取らない。"""
     try:
         return bool(lease) and now < float(lease['expires_at']) <= now + MAX_LEASE_MIN * 60
     except (KeyError, TypeError, ValueError):
@@ -740,7 +742,8 @@ def alive(lease, now):
 def maybe_waiting(lease, now):
     """期限が切れてから MAX_LEASE_MIN 以内の担当か。持ち主は子を待っているだけかもしれない（担当の生死はプロセスで判定できないので、
     時間だけで決める）。誰も取り直していなければ持ち主の操作は通る（held_lease）ので、ほかのセッションに閉じるタスクとして見せない（Issue #32）。
-    取るのは、利用者に頼まれた --take-over か --holder-stopped だけ（claim_at）。"""
+    これを見るのは unclosed_tasks と task resume（claim_at の take_over が偽）だけで、--take-over か --holder-stopped があれば取る。
+    素の claim（take_over が真）は、期限の切れた担当を、これに関わらず取る。"""
     try:
         return bool(lease) and now - MAX_LEASE_MIN * 60 < float(lease['expires_at']) <= now
     except (KeyError, TypeError, ValueError):
@@ -758,7 +761,8 @@ def held_lease(lease, token):
     """持ち主の操作（renew・release・op・integrate・task cleanup）が照らす担当。期限は見ない。期限は、止まった持ち主の担当を
     ほかの者が取り直せるようにするためのもので、誰も取り直していなければ記録の token は持ち主のままなので、子を待っていただけの
     持ち主を締め出さない（Issue #31）。取り直されると token が変わり、release すると記録が消えるので、どちらの後も元の token は通らない
-    （期限内に --holder-stopped で取り直されたときも同じ。子を待っていただけの持ち主を誤って取っても、その持ち主はここで止まる）。
+    （期限内に --holder-stopped で取り直されたときも同じ。子を待っていただけの持ち主を誤って取っても、その持ち主の次の renew・release・
+    op・integrate はここで止まる。それまでの作業場所への直接の書き込みは止まらない）。
     形の違う記録と空の token は、担当なしとして拒否させる（期限の値は読まない。壊れていても落ちない）。"""
     return lease if isinstance(lease, dict) and isinstance(token, str) and token else None
 
@@ -781,9 +785,11 @@ def claim_at(r, d, holder, minutes, take_over=True, stopped=None, writer=False):
     一覧でなく取る時に決めるので、古い一覧から、戻って延ばした後にまた切れた持ち主の担当を取らない。
     stopped（--holder-stopped の理由）があれば、期限内の担当も、切れて MAX_LEASE_MIN 以内の担当も取る。止まった持ち主と、読み取り専用の
     子を待っているだけの持ち主は、担当からは見分けられない（pid を持たない）ので、利用者の言葉に頼る（Issue #95）。誤って取っても、元の
-    持ち主の操作は token の照合（held_lease・check_token）で止まる。照らさずに書き続ける 2 つは、宣言があっても取らない: writer の印の
-    ある期限内の担当（launcher が書く子のために取る。writer は launcher の take_lease だけが真にする）と、op run のコマンド（run_holder）。
-    期限の切れた担当は、印を見ない（今までどおり誰でも取る）。"""
+    持ち主が次に token を照らす操作（renew・release・op・integrate。held_lease・check_token）と、launcher の書く子の起動（この claim の
+    拒否）は止まる。それまでの作業場所への直接の書き込みは止まらない。照らさずに書き続ける 2 つは、宣言があっても取らない: writer の印の
+    ある期限内の担当（launcher の take_lease が --writer で付ける。付けられる者は仕組みでは限らない）と、op run のコマンド（run_holder）。
+    期限の切れた担当は、印を見ない（今までどおり誰でも取る）。守らない範囲: 宣言がどの持ち主についての言葉かは照らさない（同じ言葉を
+    受けた 2 つ目のセッションは、1 つ目が宣言で取りたての担当も取る。宣言なしの拒否に出す previous で、取る側が見分ける）。"""
     now = time.time()
     old = read(r / 'lease.json')
     if alive(old, now) and old.get('writer') is True:
@@ -791,9 +797,10 @@ def claim_at(r, d, holder, minutes, take_over=True, stopped=None, writer=False):
                 '--holder-stopped でも取らない。launcher は子が終われば返す（launcher が KILL されて残ったら、期限が切れるのを待つ）',
                 'holder': old.get('holder'), 'expires_in_s': round(float(old['expires_at']) - now)}, 3
     if alive(old, now) and not stopped:
-        return {'ok': False, 'reason': '生きた担当がいる。二重に書かない。利用者が、持ち主は止まったと言ったとき（失敗の知らせの後に'
-                '続きを頼まれたときを含む）だけ --holder-stopped <理由> で取る。そうでなければ期限を待つ',
-                'holder': old['holder'], 'expires_in_s': round(float(old['expires_at']) - now)}, 3
+        return {'ok': False, 'reason': '生きた担当がいる。二重に書かない',
+                'how': '利用者が、持ち主は止まったと言ったとき（失敗の知らせの後に続きを頼まれたときを含む）だけ --holder-stopped <理由> で取る。'
+                'そうでなければ期限を待つ',
+                'holder': old['holder'], 'expires_in_s': round(float(old['expires_at']) - now), 'previous': old.get('previous')}, 3
     if not take_over and not stopped and maybe_waiting(old, now):
         return {'ok': False, 'reason': '担当の期限が切れて 24 時間以内。持ち主は子を待っているだけかもしれないので、閉じ忘れの片付けでは取らない。'
                 '利用者にこのタスクの続きか、捨てることを頼まれたときだけ --take-over で取る', 'holder': old.get('holder')}, 3
@@ -1298,7 +1305,8 @@ def integrate(a):
             raise ValueError('ローカル統合先は元の checkout に限る。対象側の PR 経路などで統合する')
         target_lease = read(rr / 'lease.json')
         if alive(target_lease, time.time()):  # この拒否を外す退行を落とすテストは無い（守らない範囲）
-            raise ValueError('統合先の checkout に生きた担当がいる。書き換えず待つ')
+            raise ValueError('統合先の checkout に生きた担当がいる。書き換えず待つ（利用者が、持ち主は止まったと言ったときは、統合先を '
+                             'claim --holder-stopped <理由> で取って release してから呼び直す）')
         held = run_holder(rr)
         if held:
             raise ValueError(f'統合先の checkout で op run の外部操作がまだ動いている: {held}。終わるのを待つ')
@@ -1913,7 +1921,7 @@ def main() -> int:
         if name == "claim":
             s.add_argument("--holder", default=os.environ.get("USER", "?"))
             s.add_argument("--holder-stopped", dest="stopped", metavar="理由", help=HOLDER_STOPPED)
-            s.add_argument("--writer", action="store_true", help="launcher が書く子のために取る担当の印（launcher だけが付ける。期限の内は --holder-stopped でも取られない）")
+            s.add_argument("--writer", action="store_true", help="launcher が書く子のために取る担当の印（launcher の take_lease が付ける。印の担当は、期限の内だけ --holder-stopped でも取られない）")
     o = sub.add_parser("op")
     o.add_argument("action", choices=("begin", "done", "pending", "run"))
     o.add_argument("--dir", type=Path, required=True)
