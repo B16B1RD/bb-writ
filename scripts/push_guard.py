@@ -399,7 +399,7 @@ def same_entry(base: str, entry: str) -> bool:
 
 
 def same_file(a: str, b: str) -> bool:
-    """a と b が、在る同じ実体（同じ device と inode）か。比べられない（無い・権限が無い・道筋に NUL がある）なら偽。"""
+    """a と b が、在る同じ実体（同じ device と inode）か。比べられない（os.path.samefile が OSError か ValueError を出す。無い・権限が無い・道筋に NUL がある、など）なら偽。"""
     try:
         return os.path.samefile(a, b)
     except (OSError, ValueError):
