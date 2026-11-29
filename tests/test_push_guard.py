@@ -636,7 +636,7 @@ class TestPushGuard(unittest.TestCase):
         meet = (Path(self.tmp.name) / other).exists()
         probe.rmdir()
         if not meet:
-            self.skipTest(f"一時の置き場が{what}を区別するので、別の綴りで同じ場所を書けない")
+            self.skipTest(f"一時の置き場が {what} を区別するので、別の綴りで同じ場所を書けない")
 
     def check_respelled_conductors(self, top, respelled):
         """hook の置き場を <一時>/<top>/m/bb-writ/0.29.1 に作り、<top> を respelled と綴った先頭の行の子の判定を見る。"""
@@ -651,7 +651,7 @@ class TestPushGuard(unittest.TestCase):
         self.child("s1", "c1", entry_first_row(other / "m" / "bb-writ" / "0.29.1" / "skills" / "bb-writ"))
         self.child("s1", "c2", entry_first_row(other / "m" / "bb-writ" / "0.29.0" / "skills" / "bb-writ"))
         self.child("s1", "c3", entry_first_row(other / "m2" / "bb-writ" / "0.29.0" / "skills" / "bb-writ"))
-        with self.subTest("同じ置き場を別の綴りで書いた"):
+        with self.subTest("同じ置き場を別の綴りで書いた（同じ場所の比べでも、<親> の比べでも当たる）"):
             self.assertEqual(self.hook_decision(hook_root, t, "c1"), "deny", "別の綴りで書いた同じ置き場の指揮者の素の push が通った")
         with self.subTest("バージョンの兄弟の <親> を別の綴りで書いた（兄弟の置き場がもう無い）"):
             self.assertEqual(self.hook_decision(hook_root, t, "c2"), "deny", "<親> を別の綴りで書いた前のバージョンの指揮者の素の push が通った")
@@ -683,6 +683,12 @@ class TestPushGuard(unittest.TestCase):
                                      ("<親> が違う", absent.parent / "other" / "0.29.0" / "skills" / "bb-writ", False)):
             with self.subTest(name):
                 self.assertIs(push_guard.same_entry(str(base), str(entry)), expected, "無い置き場の比べが、文字列の比べの結果と違う")
+        tmp = Path(self.tmp.name)
+        (tmp / "link").symlink_to(tmp / "absent", target_is_directory=True)
+        with self.subTest("無い行き先への symlink 越しの兄弟（symlink をたどった実体の道筋の文字列で比べる）"):
+            self.assertTrue(push_guard.same_entry(str(tmp / "link" / "0.1.0" / "skills" / "bb-writ"),
+                                                  str(tmp / "absent" / "0.2.0" / "skills" / "bb-writ")),
+                            "無い行き先への symlink 越しの兄弟を、symlink をたどった道筋で比べなかった")
 
     def test_the_hook_compares_places_written_in_another_letter_case_by_the_same_file(self):
         self.skip_unless_spellings_meet("Aa", "aa", "大文字と小文字")

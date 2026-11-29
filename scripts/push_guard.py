@@ -24,7 +24,7 @@ Claude Code 2.1.329）。非対話で --input-format stream-json に本文をブ
 hook の置き場と同じ場所か、同じ親の下の別の置き場（バージョンの兄弟）なら同じ入口と数える（same_entry）。
 指揮者自身の会話が要約された後（子の会話記録の先頭の行は残る）と、プラグインを更新して置き場が変わった後（/reload-plugins で hook が
 新しい置き場のものに替わり、先頭の行は前の置き場を指す。親は /clear の後）の、指揮者の素の push も拒否された（2026-11-29、
-Claude Code 2.1.332、WSL2、各 3 回）。
+Claude Code 2.1.332、WSL2）。
 
 守らない範囲（守るのは、上の読み方と前置きで書いた普段の書き方だけ。判定できなければ通し、このスクリプトを読めなければ hook も 0 で終わる）:
 - 通す書き方: 別の語に包む（sh -c '…'・eval・xargs・trap・coproc・find -exec・| sh・env -S "git push"）、前置きの一覧に無い包むコマンド
@@ -43,10 +43,10 @@ Claude Code 2.1.332、WSL2、各 3 回）。
   別の綴りで書いた、別のバージョンの置き場で始まった指揮者。
 - 指揮者と誤って数える形: 入口と関係のない子の先頭の行が、このプラグインの入口の置き場の文で始まる、過去の指揮者と同じ agent_id が
   関係のない子に付く、hook の置き場と同じ親の下の別のディレクトリの skills/bb-writ を読み込んだ子（same_entry）、先頭の行の道筋が
-  空か相対で、hook の作業ディレクトリから解くと入口の置き場か、その隣の skills/bb-writ になる。
+  空か相対で、hook の作業ディレクトリから解くと入口の置き場か、その隣の skills/bb-writ になる、device と inode が別の場所どうしで
+  重なる置き場（inode を一意に持たないファイルシステム）の、別の場所。
 - 入口を呼ばないセッションは止めない。書き手の本文や道具の結果、ほかのスラッシュの引数に写った印は、入口を呼んだ印と数えない。
-  Codex と Grok Build では止めない（入口の文だけ）。綴りの違う道筋は、置き場が在れば device と inode で比べる。macOS の実物の
-  Claude Code では流していない。
+  Codex と Grok Build では止めない（入口の文だけ）。macOS の実物の Claude Code では流していない。
 """
 import glob
 import json
@@ -380,8 +380,8 @@ def same_entry(base: str, entry: str) -> bool:
     先に、実体の道筋の一致か、両方が在って同じ実体（os.path.samefile。同じ device と inode）かで見る（入口の skills/bb-writ 自体が
     symlink の置き場では、実体の道筋が skills/bb-writ で終わらないので、兄弟の比べには当たらない）。兄弟は道筋の部品で比べる（違って
     よいのは <名前> の 1 段だけ。末尾の skills/bb-writ は文字列のまま比べる。文字列の前方一致では比べない）。<親> は、部品の一致か、
-    両方が在って同じ実体かで見る。realpath は綴り（大文字小文字・Unicode の正規化）をそろえないので、綴りをそろえる置き場（macOS の
-    APFS の既定・WSL2 の drvfs）で同じ場所を別の綴りで書いた道筋は、device と inode で同じと数える。比べられない（無い・権限が無い）
+    両方が在って同じ実体かで見る。realpath は綴り（大文字小文字・Unicode の正規化）をそろえないので、綴りをそろえる置き場（大文字小文字なら、
+    macOS の APFS の既定と WSL2 の drvfs）で同じ場所を別の綴りで書いた道筋は、device と inode で同じと数える。比べられない（無い・権限が無い）
     ときは、文字列の比べの結果のまま（置き場が無くても文字列で比べる）。名前の形（バージョンの文字列か）は見ない。
 
     理由: cache に写すプラグインの置き場は cache/<marketplace>/<plugin>/<バージョン>/ で、更新のたびに変わる（公式の文書 plugins/loading）。
@@ -394,15 +394,15 @@ def same_entry(base: str, entry: str) -> bool:
     if base == entry or same_file(base, entry):
         return True
     b, e = base.split(os.sep), entry.split(os.sep)
-    return (min(len(b), len(e)) >= 4 and b[-2:] == e[-2:] == ["skills", "bb-writ"]
+    return (len(b) == len(e) >= 4 and b[-2:] == e[-2:] == ["skills", "bb-writ"]
             and (b[:-3] == e[:-3] or same_file(os.sep.join(b[:-3]), os.sep.join(e[:-3]))))
 
 
 def same_file(a: str, b: str) -> bool:
-    """a と b が、在る同じ実体（同じ device と inode）か。比べられない（無い・権限が無い・道筋に NUL がある）なら偽。"""
+    """a と b が、在る同じ実体（同じ device と inode）か。比べられない（無い・権限が無い）なら偽。"""
     try:
         return os.path.samefile(a, b)
-    except (OSError, ValueError):
+    except OSError:
         return False
 
 
