@@ -5615,7 +5615,7 @@ launch.claude_reads = claude_reads
                     for m in (a, b):
                         self.assertNotIn(str(m), text, f"書く子に、マウント {m.name} の道筋が渡っている")
 
-    def test_a_drvfs_mount_holding_the_git_global_config_stays_readable(self):
+    def test_a_drvfs_mount_holding_the_git_global_config_stays_readable_for_the_children_that_count_it(self):
         """launcher が、一覧（git_config_files: GIT_CONFIG_GLOBAL と include.path の先。在るものだけ）に在る Git の全体の設定のファイルを
         含むマウントを、拒む一覧に入れない。読み取り専用の Codex・Grok の子は環境から GIT_CONFIG_GLOBAL を落とす（READ_ONLY_ENV）ので、
         その子の git がこのファイルを読むとは限らない（見るのは launcher が拒む一覧だけ）。読み取り専用の Claude Code の子は、claude_reads が
