@@ -5,7 +5,7 @@
                      op run があれば拒否（終了コード 3）。--holder-stopped（利用者が、持ち主は止まったと言ったとき・失敗の知らせの後に続きを頼んだときだけ。
                      理由は、利用者の言葉か見た失敗の知らせ。空なら 2）は、生きた担当も取り、新しい担当の previous の stopped に理由を残す。
                      ただし launcher が書く子のために取った担当（launcher の take_lease が --writer で付ける。記録の writer）は、期限の内なら取らない
-                     （書く子は token を照らさずに書き続ける）。op run のコマンドが動いている間も取らない
+                     （書く子は token を照らさずに書き続ける）。op run のコマンドが動いている間も取らない（宣言が無くても、担当の拒否より先に、その理由で拒否する）
   work.py renew   --dir <作業場所> --token <t> [--lease <分>]          → 引き継がれていれば拒否（3）。旧担当はここで止まる
   work.py release --dir <作業場所> --token <t>                         → コマンドが終わっていない op run があれば拒否（4）
   work.py status  --dir <作業場所>
@@ -31,7 +31,7 @@
                      task start と task list は、担当のいない（解放済みか、期限が切れて 24 時間を過ぎた）タスクで作業場所が残っているものを
                      unclosed に並べる（切れて 24 時間以内のものは、持ち主が子を待っているだけかもしれないので並べない。commits は基点からの commit の数、landed は変更が統合先に入っているか）。片付けを呼ばれなかったタスクを見せるだけで、消さない
   work.py task resume --dir <checkout> --task <識別子> --holder <誰か> [--take-over] [--holder-stopped <理由>] → 作業場所を保持して担当を取得。期限が切れて
-                     24 時間以内の担当は、--take-over（利用者にそのタスクの続きか、捨てることを頼まれたとき）が無ければ拒否（3）。
+                     24 時間以内の担当は、--take-over（利用者にそのタスクの続きか、捨てることを頼まれたとき）が無ければ拒否（3。op run のコマンドが動いている間は、claim と同じく、その理由で拒否）。
                      --holder-stopped は claim と同じで、生きた担当も、切れて 24 時間以内の担当も取る。
                      片付けの途中で止まったタスクは、形によっては、保存先を照合し直してから片付けを仕上げる（completed: true。形ごとの
                      扱いは、playbook-parallel の「再開する」「片付ける」と、task_command の注釈）。
@@ -801,6 +801,11 @@ def claim_at(r, d, holder, minutes, take_over=True, stopped=None, writer=False):
         return {'ok': False, 'reason': 'launcher が書く子のために持つ担当。書く子は token を照らさずに書き続けるので、動いている間は '
                 '--holder-stopped でも取らない。launcher は子が終われば返す（launcher が KILL されて残ったら、期限が切れるのを待つ）',
                 'holder': old.get('holder'), 'expires_in_s': round(float(old['expires_at']) - now)}, 3
+    held = run_holder(r)
+    if held:  # 担当の期限が切れても（手放されても）、op run のコマンドが動いている間は取らせない。取ると、終わっていない操作をやり直せる。
+        # 下の 2 つの拒否より先に見る（どちらも宣言で取れと案内するが、op run の間は宣言でも取らない。#99）
+        return {'ok': False, 'reason': f'op run の外部操作がまだ動いている: {held}。終わるのを待つ（終われば監督役が done を書く）',
+                'holder': old and old.get('holder'), 'pending_ops': pending_while(r, held)}, 3
     if alive(old, now) and not stopped:
         return {'ok': False, 'reason': '生きた担当がいる。二重に書かない',
                 'how': '利用者が、持ち主は止まったと言ったとき（失敗の知らせの後に続きを頼まれたときを含む）だけ --holder-stopped <理由> で取る。'
@@ -809,10 +814,6 @@ def claim_at(r, d, holder, minutes, take_over=True, stopped=None, writer=False):
     if not take_over and not stopped and maybe_waiting(old, now):
         return {'ok': False, 'reason': '担当の期限が切れて 24 時間以内。持ち主は子を待っているだけかもしれないので、閉じ忘れの片付けでは取らない。'
                 '利用者にこのタスクの続きか、捨てることを頼まれたときだけ --take-over で取る', 'holder': old.get('holder')}, 3
-    held = run_holder(r)
-    if held:  # 担当の期限が切れても（手放されても）、op run のコマンドが動いている間は取らせない。取ると、終わっていない操作をやり直せる
-        return {'ok': False, 'reason': f'op run の外部操作がまだ動いている: {held}。終わるのを待つ（終われば監督役が done を書く）',
-                'holder': old and old.get('holder'), 'pending_ops': pending_while(r, held)}, 3
     waiting = pending(r)
     n = note(r)
     new = {'token': secrets.token_hex(8), 'holder': holder, 'dir': str(d.resolve()),

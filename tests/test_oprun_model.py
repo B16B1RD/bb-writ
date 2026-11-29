@@ -28,6 +28,9 @@ test_parallel.py の test_resume_does_not_take_the_lease_the_launcher_holds_for_
 launcher の子が token を照らさずに書くことは、書いている間に担当が launcher の token のままか（WriterKeepsLease）だけで見る。
 守らない範囲: 取り直し（宣言つきも、ふつうも）が印を消すことと、launcher が返すときの token の照合は、モデルが印（mark）と token（wtok）を
 状態に持つが、どの約束も見ない（外しても反例が出ないことを、2026-11-29 に確かめた）。写した関数の本文のハッシュだけが守る。
+claim の拒否は動作に写さない（状態を変えない）。Claim・ClaimStopped は、claim_at が取る条件（印・run_holder・期限・宣言）の論理積だけを
+写し、拒否の照合の順と、どの理由で拒むかは写さない。#99 の直し（run_holder の照合を、宣言なしの拒否の「生きた担当」と、期限が切れて
+24 時間以内より前に移した）は、拒否の理由と how だけを変え、取れる場面を変えないので、モデルを変えずにハッシュと MODELED_AT を進めた。
 モデル（MODEL_PARTS の関数と、それが読む定数）を変えると、その本文のハッシュ（MODELED_MODEL）が変わって落ちる。全探索を通し、
 写した数が TLC_STATES のままかを見てから、MODELED_MODEL と MODELED_STATES を書き換える。写した数が変わる変更（照らした版の動きを
 変える変更）は、TLA+ のモデルに同じ変更を入れて TLC と照らしてから TLC_STATES も書き換える（TLC は CI に置かないので、照らし直したかは
@@ -75,7 +78,7 @@ from model_tie import body, drift, fingerprint  # noqa: E402
 
 WORK = Path(__file__).resolve().parents[1] / "scripts" / "work.py"
 
-MODELED_AT = "6dc32a0"
+MODELED_AT = "39af722"
 TLC_STATES = 84981  # TLC と照らした版の状態数（TLC_FIELDS に写した数）
 MODELED_STATES = 404881
 MODELED_MODEL = "399a8e6ebad3d882"
@@ -89,7 +92,7 @@ MODELED = {
     "alive": "f1f9574a8ad75670",
     "check_token": "6297f65bcd57f11c",
     "held_lease": "2e230a09eab2bcdd",
-    "claim_at": "cdb5a91e02d9a89c",
+    "claim_at": "6e584714c8f1a164",
     "run_holder": "ed7f517a536e94fd",
     "keep_lease": "1ff486dd87b26989",
     "op_run": "ec713203b25a8d89",
