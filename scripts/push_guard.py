@@ -22,6 +22,9 @@ Claude Code 2.1.329）。非対話で --input-format stream-json に本文をブ
 （content が「Base directory for this skill: <プラグインの置き場>/skills/bb-writ」で始まる）。孫（指揮者が Agent ツールで立てた子）は、
 同じ置き場の meta.json の parentAgentId でたどる。cache に写すプラグインの置き場は更新のたびに変わるので、先頭の行の置き場は、
 hook の置き場と同じ場所か、同じ親の下の別の置き場（バージョンの兄弟）なら同じ入口と数える（same_entry）。
+指揮者自身の会話が要約された後（子の会話記録の先頭の行は残る）と、プラグインを更新して置き場が変わった後（/reload-plugins で hook が
+新しい置き場のものに替わり、先頭の行は前の置き場を指す。親は /clear の後）の、指揮者の素の push も拒否された（2026-11-29、
+Claude Code 2.1.332、WSL2、各 3 回）。
 
 守らない範囲（守るのは、上の読み方と前置きで書いた普段の書き方だけ。判定できなければ通し、このスクリプトを読めなければ hook も 0 で終わる）:
 - 通す書き方: 別の語に包む（sh -c '…'・eval・xargs・trap・coproc・find -exec・| sh・env -S "git push"）、前置きの一覧に無い包むコマンド

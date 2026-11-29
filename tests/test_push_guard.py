@@ -660,6 +660,29 @@ class TestPushGuard(unittest.TestCase):
             self.assertEqual(self.hook_decision(hook_root, t, "c2"), "deny", "<親> を別の綴りで書いた前のバージョンの指揮者の素の push が通った")
         with self.subTest("親が別の実体の置き場を別の綴りで書いた"):
             self.assertIsNone(self.hook_decision(hook_root, t, "c3"), "入口のバージョンの兄弟でない置き場の子の push を止めた")
+        # 入口の skills/bb-writ 自体が別の場所への symlink の置き場（別に作る）: 実体の道筋が skills/bb-writ で終わらず兄弟の比べに当たらないので、
+        # 別の綴りで書いた行き先は、同じ場所の比べ（device と inode）だけで当たる
+        linked_root = self.cached_plugin("0.30.0", top)
+        target = tmp / top / "elsewhere" / "entry-body"
+        target.mkdir(parents=True)
+        (linked_root / "skills").mkdir()
+        (linked_root / "skills" / "bb-writ").symlink_to(target, target_is_directory=True)
+        self.child("s1", "c4", entry_first_row(other / "elsewhere" / "entry-body"))
+        with self.subTest("入口の skills/bb-writ が symlink の置き場の行き先を別の綴りで書いた"):
+            self.assertEqual(self.hook_decision(linked_root, t, "c4"), "deny",
+                             "入口の skills/bb-writ が symlink の置き場で、別の綴りで書いた行き先の指揮者の素の push が通った")
+
+    def test_places_that_do_not_exist_are_compared_by_their_spelled_paths(self):
+        """device と inode で比べられない（置き場が無い）ときは、文字列の比べの結果のまま。"""
+        sys.path.insert(0, str(ROOT / "scripts")); import push_guard  # noqa: E402
+        absent = Path(self.tmp.name) / "absent" / "m" / "bb-writ"
+        entry = absent / "0.29.1" / "skills" / "bb-writ"
+        self.assertFalse(absent.exists())
+        for name, base, expected in (("同じ道筋", entry, True),
+                                     ("<名前> の段だけが違う兄弟", absent / "0.29.0" / "skills" / "bb-writ", True),
+                                     ("<親> が違う", absent.parent / "other" / "0.29.0" / "skills" / "bb-writ", False)):
+            with self.subTest(name):
+                self.assertIs(push_guard.same_entry(str(base), str(entry)), expected, "無い置き場の比べが、文字列の比べの結果と違う")
 
     def test_the_hook_compares_places_written_in_another_letter_case_by_the_same_file(self):
         self.skip_unless_spellings_meet("Aa", "aa", "大文字と小文字")
