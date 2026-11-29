@@ -6884,7 +6884,7 @@ class TestWait(unittest.TestCase):
         # 余裕の 5 秒は、python の起動と、上限に来てから結果の 1 行を返すまでの分。
         # 既定は、--help の「既定 N 秒」、wait_main の docstring の「既定 N）」、delegate・conduct の「約 N 秒」、playbook-verify の
         # 「`timeout N gh run watch」、AGENTS.md の `launch.py --wait ` の行の「約 N 秒」が同じ N であることを見る。
-        # 上限は、3 つのスキル（delegate・conduct・playbook-verify）に 180000 という字が在ることだけを見る。
+        # 上限は、3 つのスキル（delegate・conduct・playbook-verify）の、--wait・gh run watch の呼び方の句が、Bash の timeout に 180000 を渡すと言うことを見る。
         # 守らない範囲: 既定の値は --help が出す値で読むので、help に値を直書きして argparse の既定だけを変える書き換え、
         # 既定のときだけ長く待つ書き換えは見ない。「180 秒」と書く文（docstring・AGENTS.md の行・delegate）の値、Agent の子への
         # 依頼文（conduct・explore）の 170 と 180000、Codex・Grok Build の 540、古い値を新しい値と並べて書き足す書き換えも見ない。
@@ -6906,8 +6906,10 @@ class TestWait(unittest.TestCase):
         for name, phrase in says.items():
             self.assertTrue(phrase in skills[name], f"skills/{name}/SKILL.md が --wait の既定 {default} 秒を「{phrase}」の形で言わない")
         self.assertTrue(f"約 {default} 秒" in rows[0], f"AGENTS.md の --wait の行が「約 {default} 秒」と言わない")
-        for name, text in skills.items():
-            self.assertTrue(str(limit * 1000) in text, f"skills/{name}/SKILL.md が Bash の timeout に {limit * 1000}（前景の上限 {limit} 秒）を渡すと言わない")
+        bash = {"delegate": f"`timeout` に {limit * 1000}", "conduct": f"`timeout` {limit * 1000}（", "playbook-verify": f"`timeout` {limit * 1000} を渡して"}
+        for name, phrase in bash.items():
+            self.assertTrue(phrase in skills[name],
+                            f"skills/{name}/SKILL.md が Bash の timeout に {limit * 1000}（前景の上限 {limit} 秒）を渡すと「{phrase}」の形で言わない")
 
 if __name__ == "__main__":
     unittest.main()
