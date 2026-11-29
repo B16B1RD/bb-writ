@@ -83,7 +83,7 @@ MODELED = {
     "claim_at": "cdb5a91e02d9a89c",
     "unclosed_tasks": "c1b08c620e752898",
     "task_command": "b80ba8fbf9a87335",
-    "integrate": "b3a608da70237350",
+    "integrate": "f9f69450d3148b97",
     "dispatch": "5c05f6dc6f86da35",
 }
 

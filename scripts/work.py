@@ -724,7 +724,7 @@ def out(obj, code=0):
 
 
 MAX_LEASE_MIN = 24 * 60
-HOLDER_STOPPED = ('期限の内の担当も、期限が切れて 24 時間以内の担当も取る（利用者が、持ち主は止まったと言ったとき・失敗の知らせの後に続きを'
+HOLDER_STOPPED = ('期限の内の担当も取る（task resume では、期限が切れて 24 時間以内の担当も。利用者が、持ち主は止まったと言ったとき・失敗の知らせの後に続きを'
                   '頼んだときだけ。理由は、利用者の言葉か見た失敗の知らせ。記録や担当が残っていただけなら付けない）。launcher が書く子のために'
                   '持つ期限内の担当と、op run の実行中は取らない')
 
@@ -1305,8 +1305,7 @@ def integrate(a):
             raise ValueError('ローカル統合先は元の checkout に限る。対象側の PR 経路などで統合する')
         target_lease = read(rr / 'lease.json')
         if alive(target_lease, time.time()):  # この拒否を外す退行を落とすテストは無い（守らない範囲）
-            raise ValueError('統合先の checkout に生きた担当がいる。書き換えず待つ（利用者が、持ち主は止まったと言ったときは、統合先を '
-                             'claim --holder-stopped <理由> で取って release してから呼び直す）')
+            raise ValueError('統合先の checkout に生きた担当がいる。書き換えず待つ')
         held = run_holder(rr)
         if held:
             raise ValueError(f'統合先の checkout で op run の外部操作がまだ動いている: {held}。終わるのを待つ')

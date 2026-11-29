@@ -2597,7 +2597,7 @@ class TestOpRun(unittest.TestCase):
         実行中を名指す（コマンドは token を照らさずに外部操作を続け、取ると終わっていない操作をやり直せる。#95）。期限内でも、手放した後・
         切れた後でも同じ。"""
         tok = self.claim()
-        claim = (f"(lambda p: str(p.returncode) + ' ' + json.loads(p.stdout)['reason'])(subprocess.run([sys.executable, {str(WORK)!r}, 'claim', "
+        claim = (f"(lambda p: str(p.returncode) + ' ' + str(json.loads(p.stdout).get('reason', '担当を取った')))(subprocess.run([sys.executable, {str(WORK)!r}, 'claim', "
                  f"'--dir', {str(self.wt)!r}, '--holder', 'B', '--holder-stopped', '利用者が、持ち主は止まったと言った'], capture_output=True, text=True))")
         body = ("import json, os, subprocess, sys, time; f = " + repr(str(self.lease_file())) + "; "
                 f"print('while live', {claim}); "
