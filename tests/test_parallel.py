@@ -373,10 +373,14 @@ class TestParallel(unittest.TestCase):
     def test_integrate_refuses_a_held_target_with_its_holder_expiry_and_a_way_on_that_works(self):
         """統合先の checkout に期限内の担当があれば、integrate は 6 で拒み、統合先を動かさず、持ち主（holder）・期限までの秒
         （expires_in_s）・進める手（how。claim の拒否と同じ鍵）を出す（#98。待てとだけ返り、誰をいつまで待つのか、止まったと
-        言われたら何をするのかが無かった）。how が案内する手順（統合先で --holder-stopped で取って release する）を打つと、同じ integrate が通る。
-        how から見るのは、統合先の道筋つきの claim の形と、release の語が在ることだけ（手順は how から切り出さずに打つ）。how のほかの文面
-        （自分の担当なら release・「…と言ったときだけ」・呼び直す・「そうでなければ期限を待つ」）、空白を含む道筋の引用、expires_in_s の単位
-        （正の数であることだけ）、期限の切れた担当なら統合が通ることは見ない。"""
+        言われたら何をするのかが無かった）。統合先は空白と引用符を含む道筋に置き、how から claim のコマンドを切り出して shlex.split し、
+        <理由> だけを置き換えてそのまま打つと担当が取れ、その token で release すると、同じ integrate が通る。
+        how から見るのは、統合先の道筋つきの claim のコマンドと、release の語が在ることだけ。how のほかの文面
+        （自分の担当なら release・「…と言ったときだけ」・呼び直す・「そうでなければ期限を待つ」）と、expires_in_s の単位
+        （正の数であることだけ）は見ない。"""
+        spaced = self.repo.with_name("re po's")  # まだ task start の前なので、作業場所も状態の置き場も、元の道筋を覚えていない
+        self.repo.rename(spaced)
+        self.repo = spaced
         a = self.start()
         head = self.change(a, 'a')
         main = self.git(self.repo, 'rev-parse', 'main')
@@ -386,12 +390,26 @@ class TestParallel(unittest.TestCase):
         self.assertTrue(got['reason'].startswith('統合先の checkout に生きた担当がいる。書き換えず待つ'), got)
         self.assertEqual(got['holder'], '前の指揮者')
         self.assertGreater(got['expires_in_s'], 0)
-        self.assertIn(f'claim --dir {shlex.quote(str(self.repo.resolve()))} --holder-stopped', got['how'])
         self.assertIn('release', got['how'])
         self.assertEqual(self.git(self.repo, 'rev-parse', 'main'), main)
         self.assertFalse((self.repo / 'a').exists())
-        took = self.w('claim', '--dir', self.repo, '--holder', 'Codex', '--holder-stopped', '利用者が、前の指揮者は止まったと言った')
+        how = got['how']
+        start = how.index('claim --dir ')
+        argv = shlex.split(how[start:how.index(' --holder-stopped <理由>', start) + len(' --holder-stopped <理由>')])
+        self.assertEqual(Path(argv[2]), self.repo.resolve(), how)  # 統合先の checkout を、引用ごと 1 つの引数として名指す
+        took = self.w(*[('利用者が、前の指揮者は止まったと言った' if x == '<理由>' else x) for x in argv])
         self.w('release', '--dir', self.repo, '--token', took['token'])
+        self.assertEqual(self.integrate(a, main, head)['commit'], head)
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'main'), head)
+
+    def test_integrate_passes_a_target_whose_lease_has_expired(self):
+        """統合先の checkout に残った担当が期限の切れたものなら、integrate は拒まずに統合する（how の「そうでなければ期限を待つ」の先。
+        期限の切れた担当にも拒否を掛けると、待っても統合できない。#98）。"""
+        a = self.start()
+        head = self.change(a, 'a')
+        main = self.git(self.repo, 'rev-parse', 'main')
+        self.w('claim', '--dir', self.repo, '--holder', '前の指揮者', '--lease', '0')
+        self.assertIsNone(self.w('status', '--dir', self.repo)['holder'])  # 担当の記録は残り、期限は切れている
         self.assertEqual(self.integrate(a, main, head)['commit'], head)
         self.assertEqual(self.git(self.repo, 'rev-parse', 'main'), head)
 
