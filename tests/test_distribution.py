@@ -225,7 +225,8 @@ class TestWorkflows(unittest.TestCase):
 
 def script_literals(src, docstrings=True):
     """ソースの文字列のリテラルを、1 つずつ (囲む関数の名前, 文字列) で並べる。隣り合う文字列の継ぎは 1 つ、f 文字列は全体で 1 つ
-    （値の所は \0。中の定数と書式の指定は別に数えない）。囲む関数は最も内側の def の名前で、関数の外は None。
+    （値の所は \0。f 文字列の直下の定数の切れ端は別に数えない）。f 文字列の {…} の式の中と書式の指定（format_spec。それ自身も
+    f 文字列）は普段どおりたどり、その中の文字列は別のリテラルとして数える。囲む関数は最も内側の def の名前で、関数の外は None。
     docstrings が偽なら、モジュール・クラス・関数の docstring を除く。"""
     import ast
     tree = ast.parse(src)
@@ -236,6 +237,11 @@ def script_literals(src, docstrings=True):
     def visit(node, scope):
         if isinstance(node, ast.JoinedStr):
             out.append((scope, "".join(v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else "\0" for v in node.values)))
+            for v in node.values:
+                if isinstance(v, ast.FormattedValue):
+                    visit(v.value, scope)
+                    if v.format_spec is not None:
+                        visit(v.format_spec, scope)
             return
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             if id(node) not in docs:
@@ -340,8 +346,8 @@ def folder_literals(folder):
 
 # 「…」で引かれるが補助コードの出す文でない語。箇所の表に載せない（下の test_each_place_that_prints_a_quoted_phrase_has_a_test_or_a_reason）
 NOT_PRINTED = {
-    "interrogate": "interrogate の description の「「interrogate」と頼まれたとき」は、スキルを起動する語。scripts の文字列に在るのは、"
-                   "スキルの名前・引数の名前として",
+    "interrogate": "interrogate の description の「「interrogate」と頼まれたとき」は、スキルを起動する語。scripts の素の \"interrogate\" は、"
+                   "役割の鍵（launch.py の役割ごとのモデルの表と役割の名前）と記録の欄の名前（launch.py・work.py）",
 }
 
 # 「…」で引かれる句（key）を出す箇所が scripts に 2 つ以上在る key の、箇所ごとの表。箇所は「ファイル名 の 囲む関数」で、値は、その箇所の
@@ -414,15 +420,19 @@ class TestQuotedOutputs(unittest.TestCase):
         """スキルと README が「…」で引く句（key。拾い方は上の検査と同じ quoted_keys）を出す箇所が scripts に 2 つ以上在れば、その箇所の
         集まりと数が、表 QUOTED_PLACES と同じ。1 か所をテストが見ていれば上の検査は通るので、引かれた句を出す箇所を scripts に足したとき、
         複数の箇所が出す句を手引きが新しく引いたときに、その箇所を見るテストが無いまま通っていた（#82）。表は、箇所ごとに、その箇所の文を
-        見るテストの名前か、見るテストが無い理由（手引きがその箇所の文を名指ししない、など）を持つ。手引きが名指しする箇所にだけテストを
-        置き、名指ししない箇所は理由で閉じる（名指ししない文まで縛ると、文を直すたびにテストの直しが続く）。
-        箇所は、key を含む scripts/*.py の文字列のリテラル 1 つ（docstring を除く。f 文字列は全体で 1 つ、隣り合う文字列の継ぎも 1 つ）で、
+        見るテストの名前か、見るテストが無い理由（手引きがその箇所の文を名指ししない、など）を持つ。テストを足すのは手引きが名指しする箇所
+        だけ（名指ししない文まで縛ると、文を直すたびにテストの直しが続く）。名指ししない箇所は、既に見ているテストがあればその名前を、
+        無ければ理由を書く。
+        箇所は、key を含む scripts/*.py の文字列のリテラル 1 つ（docstring を除く。f 文字列は全体で 1 つで、{…} の式の中の文字列は別の 1 つ。隣り合う文字列の継ぎも 1 つ）で、
         名前は「ファイル名 の 囲む関数」（関数の外は「の関数の外」）。行番号は使わない（行が動くたびに表が落ちないように）。表に在って
-        実物に無い key・箇所（箇所が消えた、1 つに減った）も落とす。表のテストの名前が tests に無ければ落ちる。補助コードの出す文でない語は、
+        実物に無い key・箇所（箇所が消えた、1 つに減った）も落とす。表のテストの名前が tests に無ければ落ちる。箇所の値が tuple でない（項目が 1 つの括弧のカンマを忘れた）とき、空・空白だけの
+        項目と、識別子の形（前後の空白を除いて ASCII の英数字と _ だけ）なのに tests に定義されたテスト（def test_…）の名前と前後の
+        空白まで含めて一致しない項目も落とす（理由は日本語の文なので、識別子の形にならない）。関数の名前を変えた・リテラルを別の関数へ
+        移しただけ（文を変えていない）でも、元の箇所の「無くなり」と新しい箇所の「表にこの箇所が無い」の組で落ちる。補助コードの出す文でない語は、
         表でなく NOT_PRINTED に理由とともに置く（その語が引かれなくなるか、箇所が 1 つ以下になれば落とす）。
         守らない範囲: 表のテストが、その箇所の文を本当に見ているかは確かめない（表を書くときに、その箇所の句だけを変えて落ちることを
         手で確かめる）。手引きがその箇所の文を名指しするかは、人が手引きの文を読んで決める（機械では決めない）。同じ関数の中で
-        リテラルが入れ替わっても（数が同じなら）落ちない。箇所が 1 つだけの key は、上の検査だけが見る。"""
+        リテラルが入れ替わっても（数が同じなら）落ちない。句を + で継いで作る箇所は、key が 1 つのリテラルに入らないので箇所に数えない。箇所が 1 つだけの key は、上の検査だけが見る。"""
         literals = folder_literals("scripts")
         places, quoted_at = {}, {}
         for doc, n, q, key in quoted_keys():
@@ -440,7 +450,8 @@ class TestQuotedOutputs(unittest.TestCase):
                 problems.append(f"除く語「{word}」は、もう「…」で引かれていないか、scripts でそれを出す箇所が 1 つ以下になった。"
                                 "NOT_PRINTED からこの語を消す")
         for key in sorted((places.keys() - NOT_PRINTED.keys()) | QUOTED_PLACES.keys()):
-            table = Counter({place: len(items) for place, items in QUOTED_PLACES.get(key, {}).items()})
+            # tuple でない値（カンマを忘れた ("理由")）は、字数を項目の数にしないよう 1 つと数え、下で形の誤りとして挙げる
+            table = Counter({place: len(items) if isinstance(items, tuple) else 1 for place, items in QUOTED_PLACES.get(key, {}).items()})
             if key not in places:
                 problems.append(f"表の「{key}」は、もう「…」で引かれていないか、scripts でそれを出す箇所が 1 つ以下になった。"
                                 "QUOTED_PLACES からこの key の行を消す")
@@ -458,19 +469,29 @@ class TestQuotedOutputs(unittest.TestCase):
                     elif got < want:
                         problems.append(f"「{key}」を出す箇所が、{place} " + (f"に {got} つになり" if got else "から無くなり") + f"、表は {want} つ。"
                                         "消えた箇所の項目を表から消す（その箇所を見ていたテストの名前も外す）")
-        defined = defined_tests()
+        tests_defined = {name for name in defined_tests() if name.startswith("test_")}
         for key, table in QUOTED_PLACES.items():
             for place, items in table.items():
-                for name in items:
-                    if name.startswith("test_") and name not in defined:
-                        problems.append(f"表の「{key}」の {place} が挙げるテスト {name} が tests に無い。名前を変えたなら表を直し、"
-                                        "消したなら、その箇所の文を見るテストを足すか、見るテストが無い理由を書く")
+                if not isinstance(items, tuple):
+                    problems.append(f"表の「{key}」の {place} の値が tuple でない（{type(items).__name__}）。項目が 1 つなら、"
+                                    "括弧の閉じの前のカンマ（(\"…\",)）を確かめる")
+                    items = (items,) if isinstance(items, str) else ()
+                for item in items:
+                    if not item.strip():
+                        problems.append(f"表の「{key}」の {place} に、空か空白だけの項目がある。その箇所の文を見るテストの名前か、"
+                                        "見るテストが無い理由を書く")
+                    elif re.fullmatch(r"[A-Za-z0-9_]+", item.strip()) and item not in tests_defined:
+                        problems.append(f"表の「{key}」の {place} が挙げるテスト「{item}」が、tests に定義されたテスト（def test_…）の"
+                                        "名前のどれとも、前後の空白まで含めて一致しない。名前を変えたなら表を直し、消したなら、その箇所の文を"
+                                        "見るテストを足すか、見るテストが無い理由を書く")
         if problems:
             self.fail("scripts で「…」の句を出す箇所と、tests/test_distribution.py の表 QUOTED_PLACES が合わない:\n"
                       + "\n".join(f"- {p}" for p in problems)
-                      + ("" if not grown else "\n増えた箇所は、その句を引く手引きの文が、どのコマンドのどの拒否・出力を指すかを読み、その箇所の文を名指しするかを決める。"
-                      "名指しするなら、その箇所の句だけを変えると落ちるテストを足し（変えて落ちることを確かめる）、その名前を表に書く。"
-                      "名指ししないなら、テストは足さずに、見るテストが無い理由を表に書く。"))
+                      + ("" if not grown else "\n文を移した・関数の名前を変えただけなら、表の箇所の名前を直す。"
+                      "増えた箇所は、その句を引く手引きの文が、どのコマンドのどの拒否・出力を指すかを読み、その箇所の文を名指しするかを決める。"
+                      "名指しするなら、既にその箇所の文を見ているテストがあればその名前を、無ければ、その箇所の句だけを変えると落ちるテストを"
+                      "足して（変えて落ちることを確かめる）その名前を、表に書く。"
+                      "名指ししないなら、テストは足さずに、既に見ているテストがあればその名前を、無ければ見るテストが無い理由を表に書く。"))
 
 
 if __name__ == "__main__":
