@@ -205,8 +205,10 @@ def drvfs_denies(needed: list[Path]) -> list[Path]:
     守らない範囲: needed を含む drvfs のマウント（丸ごと読め、中の認証情報も読める。対象を Windows 側に置いたとき、Git の全体の設定が
     Windows 側のファイルを指すとき）。Codex・Grok の書く子（掛けない）。WSL1（fstype が drvfs）と virtiofs の形。起動の後に mount した
     ドライブ。drvfs でないマウント（別名のマウントなど）と、ホームの外のほかの場所。マウント先の親が大文字小文字を区別しない配置。
-    拒んだマウントの中の道具（PATH に在る Windows 側のプログラムなど）は、子から使えない。git_config_files の一覧の限界: 一覧に
-    在れば、git が実際に読まなくても（条件の合わない includeIf の先、GIT_CONFIG_GLOBAL で外した ~/.gitconfig）そのマウントは拒まず、
+    マウント先の道筋を通らない道（拒まないマウントの中の Windows のプログラムの起動など）。拒んだマウントの中の道具（PATH に在る
+    Windows 側のプログラムなど）は、子から使えない。bb-writ の設定・状態の置き場が drvfs の中に在る配置と、マウント先の道筋が UTF-8 で
+    ない配置は、確かめていない。git_config_files の一覧の限界: 一覧に在れば、git が実際に読まなくても（条件の合わない includeIf の先、
+    GIT_CONFIG_GLOBAL で外した ~/.gitconfig）そのマウントは拒まず、
     一覧に無い設定のファイル（~/.gitconfig が在るときの ~/.config/git/config の include の先、対象の .git/config の include の先など）が
     拒むマウントの中なら、子の git は読めない。読み取り専用の Claude Code の子は、claude_reads が戻す設定のファイルだけを数える。"""
     # BB_WRIT_MOUNTINFO はテストだけが使う（テストを、動かす機械のマウントから切り離す）。呼ぶたびに読む
