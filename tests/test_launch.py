@@ -7,6 +7,7 @@ import threading
 import shutil
 import signal
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -6875,6 +6876,38 @@ class TestWait(unittest.TestCase):
             self.assertNotIn("status", r)
             self.assertLess(time.monotonic() - started, 15)
 
+    def test_the_default_wait_fits_in_the_foreground_limit_of_a_background_subagent(self):
+        # 指揮者（対話のセッションでは背景の subagent）の前景の Bash は、timeout に 180 秒より長い値を渡しても 180 秒で背景に回り
+        # （止まらず、背景のタスクになる）、約 9 分の --wait は 1 回で終わらなかった（#101）。公式の文書
+        # （https://code.claude.com/docs/en/tools-reference の「Foreground commands that move to the background」）:
+        # "In an interactive session, a background subagent's command can move after 3 minutes, before its timeout."
+        # 余裕の 5 秒は、python の起動と、上限に来てから結果の 1 行を返すまでの分。
+        # 既定は、--help の「既定 N 秒」、wait_main の docstring の「既定 N）」、delegate・conduct の「約 N 秒」、playbook-verify の
+        # 「`timeout N gh run watch」、AGENTS.md の `launch.py --wait ` の行の「約 N 秒」が同じ N であることを見る。
+        # 上限は、3 つのスキル（delegate・conduct・playbook-verify）に 180000 という字が在ることだけを見る。
+        # 守らない範囲: 既定の値は --help が出す値で読むので、help に値を直書きして argparse の既定だけを変える書き換え、
+        # 既定のときだけ長く待つ書き換えは見ない。「180 秒」と書く文（docstring・AGENTS.md の行・delegate）の値、Agent の子への
+        # 依頼文（conduct・explore）の 170 と 180000、Codex・Grok Build の 540、古い値を新しい値と並べて書き足す書き換えも見ない。
+        # 文の句の言い回しを変える書き換え（落ちる）と、値の後退は区別しない。
+        limit = 180
+        p = subprocess.run([sys.executable, "-B", str(LAUNCH), "--wait", "--help"], capture_output=True, text=True, timeout=60,
+                           env={**os.environ, "COLUMNS": "300"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        found = re.findall(r"既定\s+(\d+)\s*秒", p.stdout)
+        self.assertEqual(len(found), 1, f"launch.py --wait --help の --seconds の説明から「既定 <秒> 秒」を 1 つに読めない（読めた値: {found}）")
+        default = int(found[0])
+        self.assertLessEqual(default, limit - 5, f"--wait の既定 {default} 秒が、背景の subagent の前景の上限 {limit} 秒に余裕なく近い・超える")
+        doc = load_launch().wait_main.__doc__ or ""
+        self.assertTrue(f"既定 {default}）" in doc, f"wait_main の docstring が「既定 {default}）」と言わない（--help の既定と違う）")
+        skills = {name: (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8") for name in ("delegate", "conduct", "playbook-verify")}
+        rows = [line for line in (ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines() if line.startswith("| ") and "`launch.py --wait " in line]
+        self.assertEqual(len(rows), 1, "AGENTS.md の規則の表に、launch.py --wait の行が 1 つでない")
+        says = {"delegate": f"約 {default} 秒", "conduct": f"約 {default} 秒", "playbook-verify": f"`timeout {default} gh run watch"}
+        for name, phrase in says.items():
+            self.assertTrue(phrase in skills[name], f"skills/{name}/SKILL.md が --wait の既定 {default} 秒を「{phrase}」の形で言わない")
+        self.assertTrue(f"約 {default} 秒" in rows[0], f"AGENTS.md の --wait の行が「約 {default} 秒」と言わない")
+        for name, text in skills.items():
+            self.assertTrue(str(limit * 1000) in text, f"skills/{name}/SKILL.md が Bash の timeout に {limit * 1000}（前景の上限 {limit} 秒）を渡すと言わない")
 
 if __name__ == "__main__":
     unittest.main()
