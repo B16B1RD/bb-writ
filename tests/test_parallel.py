@@ -373,8 +373,10 @@ class TestParallel(unittest.TestCase):
     def test_integrate_refuses_a_held_target_with_its_holder_expiry_and_a_way_on_that_works(self):
         """統合先の checkout に期限内の担当があれば、integrate は 6 で拒み、統合先を動かさず、持ち主（holder）・期限までの秒
         （expires_in_s）・進める手（how。claim の拒否と同じ鍵）を出す（#98。待てとだけ返り、誰をいつまで待つのか、止まったと
-        言われたら何をするのかが無かった）。how のとおり、統合先で --holder-stopped で取って release すると、同じ integrate が通る。
-        how の限定の文（「…と言ったときだけ」「そうでなければ期限を待つ」）の文面と、expires_in_s の単位は見ない（正の数であることだけ）。"""
+        言われたら何をするのかが無かった）。how が案内する手順（統合先で --holder-stopped で取って release する）を打つと、同じ integrate が通る。
+        how から見るのは、統合先の道筋つきの claim の形と、release の語が在ることだけ（手順は how から切り出さずに打つ）。how のほかの文面
+        （自分の担当なら release・「…と言ったときだけ」・呼び直す・「そうでなければ期限を待つ」）、空白を含む道筋の引用、expires_in_s の単位
+        （正の数であることだけ）、期限の切れた担当なら統合が通ることは見ない。"""
         a = self.start()
         head = self.change(a, 'a')
         main = self.git(self.repo, 'rev-parse', 'main')
