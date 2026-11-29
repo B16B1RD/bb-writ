@@ -3,6 +3,7 @@
 import json
 import re
 import unittest
+from collections import Counter
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent)); import process_limit  # noqa: E402,F401  テストに上限を掛ける（直に走らせても）
@@ -222,20 +223,35 @@ class TestWorkflows(unittest.TestCase):
         self.assertRegex(text, r"(?m)TMPDIR=" + re.escape(link.group(1)) + r" python3 -B tests/run\.py(?: -j \d+)?$")
 
 
-def script_strings(src, docstrings=True):
-    """ソースの文字列の定数を、隣り合う文字列の継ぎ目と f 文字列の値を外して並べる（値の所は \0）。docstrings が偽なら、
-    モジュール・クラス・関数の docstring を除く。"""
+def script_literals(src, docstrings=True):
+    """ソースの文字列のリテラルを、1 つずつ (囲む関数の名前, 文字列) で並べる。隣り合う文字列の継ぎは 1 つ、f 文字列は全体で 1 つ
+    （値の所は \0。中の定数と書式の指定は別に数えない）。囲む関数は最も内側の def の名前で、関数の外は None。
+    docstrings が偽なら、モジュール・クラス・関数の docstring を除く。"""
     import ast
     tree = ast.parse(src)
     owners = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
     docs = set() if docstrings else {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, owners) and ast.get_docstring(n, clean=False) is not None}
     out = []
-    for node in ast.walk(tree):
+
+    def visit(node, scope):
         if isinstance(node, ast.JoinedStr):
-            out.append("".join(v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else "\0" for v in node.values))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
-            out.append(node.value)
+            out.append((scope, "".join(v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else "\0" for v in node.values)))
+            return
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) not in docs:
+                out.append((scope, node.value))
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope = node.name
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope)
+    visit(tree, None)
     return out
+
+
+def script_strings(src, docstrings=True):
+    """script_literals の文字列だけ。"""
+    return [s for _, s in script_literals(src, docstrings)]
 
 
 def readme_headings(text):
@@ -247,6 +263,14 @@ def readme_headings(text):
         elif not fence and (m := re.match(r"(#{1,6})\s+(.*?)\s*#*\s*$", line)):
             found.append((len(m.group(1)), m.group(2)))
     return found
+
+
+def defined_tests():
+    """tests/*.py が定義するテストの名前（def test_…・class Test…）。"""
+    defined = set()
+    for path in (ROOT / "tests").glob("*.py"):
+        defined |= set(re.findall(r"(?:def|class)\s+((?:test_|Test)\w+)", path.read_text(encoding="utf-8")))
+    return defined
 
 
 class TestRulesTable(unittest.TestCase):
@@ -269,12 +293,9 @@ class TestRulesTable(unittest.TestCase):
 
     def test_tests_named_in_the_rules_table_exist(self):
         """表が名指しするテストの名前（test_…・Test…）は、tests/ に在る（名前を変えたら表も直す）。"""
-        defined = set()
-        for path in (ROOT / "tests").glob("*.py"):
-            defined |= set(re.findall(r"(?:def|class)\s+((?:test_|Test)\w+)", path.read_text(encoding="utf-8")))
         named = set(re.findall(r"`((?:test_|Test)\w+)`", "\n".join(self.rows())))
         self.assertTrue(named)
-        self.assertEqual(named - defined, set())
+        self.assertEqual(named - defined_tests(), set())
 
 
 class TestReadmeSections(unittest.TestCase):
@@ -299,6 +320,69 @@ class TestReadmeSections(unittest.TestCase):
                 self.assertIn((3, sub), body, f"{script} が指す README の「{top}」の「{sub}」が無い")
 
 
+def quoted_keys():
+    """スキル（skills/*/SKILL.md）と README.md が「…」で引く句を、(文書の道筋, 行番号, 引いた句, key) で並べる。key は、引いた句を
+    置き換えの印（<…>・…・（…））で切った、いちばん長い切れ端。8 字に満たない key は除く。"""
+    for doc in [*sorted((ROOT / "skills").glob("*/SKILL.md")), ROOT / "README.md"]:
+        for n, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+            for q in re.findall(r"「([^」]+)」", line):
+                key = max((part.strip() for part in re.split(r"<[^>]*>|…|（[^）]*）?", q)), key=len)
+                if len(key) >= 8:
+                    yield doc.relative_to(ROOT), n, q, key
+
+
+def folder_literals(folder):
+    """folder/*.py の、docstring を除く文字列のリテラルを、(箇所の名前, 文字列) で並べる。箇所の名前は「ファイル名 の 囲む関数」で、
+    関数の外は「ファイル名 の関数の外」。"""
+    return [(f"{f.name} の {scope}" if scope else f"{f.name} の関数の外", s)
+            for f in sorted((ROOT / folder).glob("*.py")) for scope, s in script_literals(f.read_text(encoding="utf-8"), docstrings=False)]
+
+
+# 「…」で引かれるが補助コードの出す文でない語。箇所の表に載せない（下の test_each_place_that_prints_a_quoted_phrase_has_a_test_or_a_reason）
+NOT_PRINTED = {
+    "interrogate": "interrogate の description の「「interrogate」と頼まれたとき」は、スキルを起動する語。scripts の文字列に在るのは、"
+                   "スキルの名前・引数の名前として",
+}
+
+# 「…」で引かれる句（key）を出す箇所が scripts に 2 つ以上在る key の、箇所ごとの表。箇所は「ファイル名 の 囲む関数」で、値は、その箇所の
+# リテラル 1 つにつき 1 項目（項目の数が、その箇所のリテラルの数）。項目は、その箇所の文を見ているテストの名前（test_…）か、見るテストが
+# 無い理由。同じ箇所の項目の順は、リテラルの順と対応させない（行番号を持たないため）。テストの名前は、その箇所の句だけを変えると落ちること
+# を、表を書くときに手で確かめる（この検査は確かめない）。
+QUOTED_PLACES = {
+    "専用ログインが無い": {  # delegate の「理由が専用ログインの不足（「専用ログインが無い」…）なら」（launcher の problems の理由）
+        "launch.py の missing_login": ("test_a_missing_claude_login_says_how_to_set_it_up",
+                                       "test_only_a_missing_login_marks_the_record_even_when_the_cli_is_not_on_the_path",
+                                       "test_only_a_missing_login_marks_the_record_even_when_the_cli_is_not_on_the_path"),
+        "work.py の integrate": ("関門の理由の中の例示「（専用ログインが無いなど）」。delegate が名指しするのは launcher の problems の理由",),
+        "work.py の op_step": ("関門の理由の中の例示「（専用ログインが無いなど）」。delegate が名指しするのは launcher の problems の理由",),
+    },
+    "コマンドは走っていない": {  # playbook-deliver の「出力に「コマンドは走っていない」があれば、走っていない（起動できなかった、起こす前に止められた）」
+        "work.py の op_run": ("test_a_supervisor_that_cannot_start_closes_the_op",),
+        "work.py の supervise": ("test_a_stop_before_the_command_starts_does_not_start_it", "test_a_command_that_cannot_start_is_recorded_as_failed"),
+    },
+    "done を書けない": {  # playbook-deliver の「出力の JSON に `op` が無く、`reason` が「done を書けない」なら」
+        "work.py の supervise": ("test_an_unreadable_record_still_returns_the_result",
+                                 "標準エラーへの警告。playbook-deliver が名指しするのは出力の JSON の reason"),
+    },
+    "op run の外部操作がまだ動いている": {  # playbook-session-pickup の claim の「拒否（終了コード 3）」の「理由が「op run の外部操作がまだ動いている」なら」
+        "work.py の claim_at": ("test_killing_the_supervisor_with_sigkill_does_not_let_the_op_run_twice",),
+        "work.py の pending_while": ("claim の中で記録が壊れていたときの理由（終了コード 1）。playbook-session-pickup が名指しするのは claim の終了コード 3 の拒否",),
+        "work.py の integrate": ("test_integrate_waits_for_an_op_run_in_the_checkout_without_offering_to_take_its_lease",),
+        "work.py の op_run": ("同じ作業場所の op run の拒否（終了コード 4）。playbook-session-pickup が名指しするのは claim の終了コード 3 の拒否",),
+        "work.py の dispatch": ("release の拒否（終了コード 4）。playbook-session-pickup が名指しするのは claim の終了コード 3 の拒否",
+                                "op begin・op done の拒否（終了コード 4）。playbook-session-pickup が名指しするのは claim の終了コード 3 の拒否"),
+    },
+    "生きた担当がいる": {  # playbook-session-pickup の claim の拒否の「「生きた担当がいる」は」
+        "work.py の claim_at": ("test_a_live_lease_is_refused_without_the_declaration_and_names_the_way_to_take_it",),
+        "work.py の integrate": ("test_integrate_refuses_a_held_target_with_its_holder_expiry_and_a_way_on_that_works",),
+    },
+    "対応する・記録のみ・退ける": {  # playbook-verify の「記録の雛形の欄と launcher の案内は「対応する・記録のみ・退ける」の語を並べる」
+        "launch.py の main": ("test_the_record_names_the_commit_the_child_saw_only_when_the_tree_matches_it",),
+        "work.py の関数の外": ("test_the_triage_is_needed_even_when_no_review_is_declared",),
+    },
+}
+
+
 class TestQuotedOutputs(unittest.TestCase):
     def test_what_the_scripts_print_and_the_skills_quote_is_looked_at_by_a_test(self):
         """スキル（skills/*/SKILL.md）と README.md が「…」で引く句のうち、scripts/*.py の文字列の定数に在る 8 字以上のものは、
@@ -306,29 +390,87 @@ class TestQuotedOutputs(unittest.TestCase):
         「『…』（終了コード 2）で拒まれる」）。その文が変わると案内が黙って切れるので、文を見るテストを置かせる（引いた文を見るテストが
         無いまま、手引きに入った）。引いた句は、置き換えの印（<…>・…・（…））で切り、いちばん長い切れ端で照らす。docstring は、
         scripts の側では出す文でなく、tests の側では照合でないので、どちらも数えない。
-        守らない範囲: 文字列が tests に在ることだけを見る（assert しているかは見ない）。同じ句を出す箇所が scripts に複数あると、
-        1 か所でもテストが見ていれば通る。scripts の文字列の定数が補助コードの出す文かどうかは見分けない（記録の欄の名前やただの語も、
+        守らない範囲: 文字列が tests に在ることだけを見る（assert しているかは見ない）。同じ句を出す箇所が scripts に複数あるときに、
+        箇所ごとに見るテストか理由があるかは、この検査でなく test_each_place_that_prints_a_quoted_phrase_has_a_test_or_a_reason が見る。
+        scripts の文字列の定数が補助コードの出す文かどうかは見分けない（記録の欄の名前やただの語も、
         補助コードの文を引いたのでない「…」も、scripts の文字列に在れば数える）。tests の側は、1 つの文字列の定数に続けて在る句だけを
         数える（f 文字列の値や + で継いで作る句は、在ると数えない）。「」でない引き方（バッククォート・言い換え）、終了コード、8 字に
         満たない句（置き換えの印で切れて 8 字に満たなくなる句を含む）は見ない。"""
-        def strings(folder):
-            return [s for f in sorted((ROOT / folder).glob("*.py")) for s in script_strings(f.read_text(encoding="utf-8"), docstrings=False)]
-        scripts, tests = strings("scripts"), strings("tests")
+        scripts, tests = [s for _, s in folder_literals("scripts")], [s for _, s in folder_literals("tests")]
         quoted, missing = 0, []
-        for doc in [*sorted((ROOT / "skills").glob("*/SKILL.md")), ROOT / "README.md"]:
-            for n, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
-                for q in re.findall(r"「([^」]+)」", line):
-                    key = max((part.strip() for part in re.split(r"<[^>]*>|…|（[^）]*）?", q)), key=len)
-                    if len(key) < 8 or not any(key in s for s in scripts):
-                        continue
-                    quoted += 1
-                    if not any(key in s for s in tests):
-                        missing.append(f"{doc.relative_to(ROOT)}:{n}: 「{q}」")
+        for doc, n, q, key in quoted_keys():
+            if not any(key in s for s in scripts):
+                continue
+            quoted += 1
+            if not any(key in s for s in tests):
+                missing.append(f"{doc}:{n}: 「{q}」")
         # 下限は、引き方か拾い方が変わって大きく減れば落ち、手引きの句をいくつか言い換えただけでは落ちない値
         self.assertGreaterEqual(quoted, 12, "スキルと README が「」で引く補助コードの文が、ほとんど見つからない。引き方か拾い方が変わったので、この検査の拾い方を直す")
         if missing:
             self.fail("スキルか README が「」で引く補助コードの文を、どのテストも見ていない。それぞれの文を assert するテストを tests に足す:\n"
                       + "\n".join(missing))
+
+    def test_each_place_that_prints_a_quoted_phrase_has_a_test_or_a_reason(self):
+        """スキルと README が「…」で引く句（key。拾い方は上の検査と同じ quoted_keys）を出す箇所が scripts に 2 つ以上在れば、その箇所の
+        集まりと数が、表 QUOTED_PLACES と同じ。1 か所をテストが見ていれば上の検査は通るので、引かれた句を出す箇所を scripts に足したとき、
+        複数の箇所が出す句を手引きが新しく引いたときに、その箇所を見るテストが無いまま通っていた（#82）。表は、箇所ごとに、その箇所の文を
+        見るテストの名前か、見るテストが無い理由（手引きがその箇所の文を名指ししない、など）を持つ。手引きが名指しする箇所にだけテストを
+        置き、名指ししない箇所は理由で閉じる（名指ししない文まで縛ると、文を直すたびにテストの直しが続く）。
+        箇所は、key を含む scripts/*.py の文字列のリテラル 1 つ（docstring を除く。f 文字列は全体で 1 つ、隣り合う文字列の継ぎも 1 つ）で、
+        名前は「ファイル名 の 囲む関数」（関数の外は「の関数の外」）。行番号は使わない（行が動くたびに表が落ちないように）。表に在って
+        実物に無い key・箇所（箇所が消えた、1 つに減った）も落とす。表のテストの名前が tests に無ければ落ちる。補助コードの出す文でない語は、
+        表でなく NOT_PRINTED に理由とともに置く（その語が引かれなくなるか、箇所が 1 つ以下になれば落とす）。
+        守らない範囲: 表のテストが、その箇所の文を本当に見ているかは確かめない（表を書くときに、その箇所の句だけを変えて落ちることを
+        手で確かめる）。手引きがその箇所の文を名指しするかは、人が手引きの文を読んで決める（機械では決めない）。同じ関数の中で
+        リテラルが入れ替わっても（数が同じなら）落ちない。箇所が 1 つだけの key は、上の検査だけが見る。"""
+        literals = folder_literals("scripts")
+        places, quoted_at = {}, {}
+        for doc, n, q, key in quoted_keys():
+            found = Counter(place for place, s in literals if key in s)
+            if sum(found.values()) >= 2:
+                places[key] = found
+                quoted_at.setdefault(key, {})[f"{doc}:{n}"] = None  # 同じ行が 2 回引いても 1 つ
+
+        def listing(found):
+            return "、".join(f"{place} に {count} つ" for place, count in sorted(found.items()))
+
+        problems, grown = [], False
+        for word in NOT_PRINTED:
+            if word not in places:
+                problems.append(f"除く語「{word}」は、もう「…」で引かれていないか、scripts でそれを出す箇所が 1 つ以下になった。"
+                                "NOT_PRINTED からこの語を消す")
+        for key in sorted((places.keys() - NOT_PRINTED.keys()) | QUOTED_PLACES.keys()):
+            table = Counter({place: len(items) for place, items in QUOTED_PLACES.get(key, {}).items()})
+            if key not in places:
+                problems.append(f"表の「{key}」は、もう「…」で引かれていないか、scripts でそれを出す箇所が 1 つ以下になった。"
+                                "QUOTED_PLACES からこの key の行を消す")
+            elif key not in QUOTED_PLACES:
+                grown = True
+                problems.append(f"「{key}」（{'、'.join(quoted_at[key])} が引く）を出す箇所が scripts に {sum(places[key].values())} か所"
+                                f"（{listing(places[key])}）在るのに、QUOTED_PLACES にこの key が無い。箇所ごとに、テストの名前か理由を表に書く")
+            elif places[key] != table:
+                for place in sorted(places[key].keys() | table.keys()):
+                    got, want = places[key][place], table[place]
+                    if got > want:
+                        grown = True
+                        problems.append(f"「{key}」（{'、'.join(quoted_at[key])} が引く）を出す箇所が、{place} に {got} つ在るのに、"
+                                        + (f"表は {want} つ。" if want else "表にこの箇所が無い。") + "増えた箇所の、テストの名前か理由を表に足す")
+                    elif got < want:
+                        problems.append(f"「{key}」を出す箇所が、{place} " + (f"に {got} つになり" if got else "から無くなり") + f"、表は {want} つ。"
+                                        "消えた箇所の項目を表から消す（その箇所を見ていたテストの名前も外す）")
+        defined = defined_tests()
+        for key, table in QUOTED_PLACES.items():
+            for place, items in table.items():
+                for name in items:
+                    if name.startswith("test_") and name not in defined:
+                        problems.append(f"表の「{key}」の {place} が挙げるテスト {name} が tests に無い。名前を変えたなら表を直し、"
+                                        "消したなら、その箇所の文を見るテストを足すか、見るテストが無い理由を書く")
+        if problems:
+            self.fail("scripts で「…」の句を出す箇所と、tests/test_distribution.py の表 QUOTED_PLACES が合わない:\n"
+                      + "\n".join(f"- {p}" for p in problems)
+                      + ("" if not grown else "\n増えた箇所は、その句を引く手引きの文が、どのコマンドのどの拒否・出力を指すかを読み、その箇所の文を名指しするかを決める。"
+                      "名指しするなら、その箇所の句だけを変えると落ちるテストを足し（変えて落ちることを確かめる）、その名前を表に書く。"
+                      "名指ししないなら、テストは足さずに、見るテストが無い理由を表に書く。"))
 
 
 if __name__ == "__main__":

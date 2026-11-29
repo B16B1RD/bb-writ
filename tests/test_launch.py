@@ -1478,6 +1478,7 @@ class TestLaunch(unittest.TestCase):
                 self.assertEqual((rc, rec["head"], last()["head"]), (0, git("rev-parse", "HEAD"), rec["head"]), rec)
                 self.assertIs(last()["write"], False)
                 self.assertIn("指摘の扱い", rec["next"])  # 審査に数える子が返ったその場で、直す前に書く欄を出す
+                self.assertIn("対応する・記録のみ・退ける", rec["next"])  # playbook-verify が、launcher の案内はこの語を並べると書く
                 # 確かめ役と監査役を 1 つのコマンドで続けて立て、監査役が毎回「直前の確かめ役の指摘の扱いが無い」で止まった（#34）
                 self.assertIn("HEAD を動かさない", rec["next"])
         # テストが見るのは役ごとの出し分け（目印の句）だけで、案内の意味（順序・範囲）は読者役で確かめる
