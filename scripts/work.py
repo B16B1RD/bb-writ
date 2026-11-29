@@ -44,8 +44,9 @@
                      not-run で execution が no の監査役の記録も数え、出力の not_run に残す（理由が空なら 2）。監査役を専用ログインが無いせいで
                      起動できなかった記録（launcher の no_login。push・pr には数えない）も数え、それで通したら出力の audit_unavailable に残す。
                      統合先の checkout に期限内の担当があれば、書き換えずに拒否し（6）、claim の拒否と同じく holder・expires_in_s と、
-                     進める手 how（統合先で claim --holder-stopped で取り、release してから呼び直す）を出す（統合先で op run が動いていれば、
-                     担当より先に、その理由で拒否する）
+                     進める手 how（自分の担当なら release してから呼び直す。利用者が持ち主は止まったと言ったときだけ、統合先で
+                     claim --holder-stopped で取り、release してから呼び直す）を出す（統合先で op run が動いていれば、担当より先に、
+                     その理由で拒否する。手で claim --writer を打って統合先に置いた印つきの担当は見分けず、同じ how を出す。その claim は拒否される）
   work.py task cleanup --dir <worktree> --token <t> --saved <別のブランチかタグ> → 変更が保存先に入っていれば片付け（squash・rebase の統合も可）。
                      項目を持つのに書き込めないディレクトリがあれば、消し始める前に、その道筋を出して拒否（6）。git worktree remove が
                      作業場所を消している途中で止まり、Git の登録だけを消したら、片付けの途中の記録に、登録が消えた残りだと書いて拒否し（6）、task resume で
