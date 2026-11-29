@@ -97,8 +97,8 @@ class TestWork(unittest.TestCase):
 
     def test_a_second_declaration_takes_the_lease_the_first_declaration_just_took(self):
         """守らない範囲を、意図した振る舞いとして示す: 宣言は、どの持ち主についての言葉かを照らさないので、同じ言葉を受けた 2 つ目の
-        セッション（C）は、1 つ目（B）が宣言で取りたての担当も取る。取る前の宣言なしの拒否の previous に B の宣言が見えるので、
-        取る側はそれで見分ける（#95）。取られた B の token の renew は拒まれる。"""
+        セッション（C）は、1 つ目（B）が宣言で取りたての担当も取る。取る前の宣言なしの拒否の previous には B の宣言が出る
+        （#95）。取られた B の token の renew は拒まれる。"""
         self.w("claim", "--holder", "A")
         why = "利用者が、A は止まったと言った"
         rc, b = self.w("claim", "--holder", "B", "--holder-stopped", why)

@@ -789,7 +789,7 @@ def claim_at(r, d, holder, minutes, take_over=True, stopped=None, writer=False):
     拒否）は止まる。それまでの作業場所への直接の書き込みは止まらない。照らさずに書き続ける 2 つは、宣言があっても取らない: writer の印の
     ある期限内の担当（launcher の take_lease が --writer で付ける。付けられる者は仕組みでは限らない）と、op run のコマンド（run_holder）。
     期限の切れた担当は、印を見ない（今までどおり誰でも取る）。守らない範囲: 宣言がどの持ち主についての言葉かは照らさない（同じ言葉を
-    受けた 2 つ目のセッションは、1 つ目が宣言で取りたての担当も取る。宣言なしの拒否に出す previous で、取る側が見分ける）。"""
+    受けた 2 つ目のセッションは、1 つ目が宣言で取りたての担当も取る。宣言なしの拒否は、今の担当の previous を出すだけ）。"""
     now = time.time()
     old = read(r / 'lease.json')
     if alive(old, now) and old.get('writer') is True:
