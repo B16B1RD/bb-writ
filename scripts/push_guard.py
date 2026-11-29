@@ -35,12 +35,15 @@ hook の置き場と同じ場所か、同じ親の下の別の置き場（バー
   短い引数の dry-run（git push -nq）。
 - 指揮者を見分けずに通す形: プラグインの置き場の道筋に改行が在る、子の会話記録の名前のものが FIFO（hook が時間の上限で終わる）、
   孫の meta.json が無い、hook の置き場と親の違う置き場で始まった指揮者（marketplace や入れ方を替えた後）、入口の skills/bb-writ 自体が
-  symlink の置き場で、別のバージョンの置き場で始まった指揮者、前のバージョンの hook を使い続けるセッションで、そのバージョンの置き場が片付けで消えた後。
+  symlink の置き場で、別のバージョンの置き場で始まった指揮者、前のバージョンの hook を使い続けるセッションで、そのバージョンの置き場が片付けで消えた後、
+  綴り（大文字小文字・Unicode の正規化）だけが違う道筋のうち、device と inode で比べられない（権限が無い）もの、末尾の skills/bb-writ を
+  別の綴りで書いた、別のバージョンの置き場で始まった指揮者。
 - 指揮者と誤って数える形: 入口と関係のない子の先頭の行が、このプラグインの入口の置き場の文で始まる、過去の指揮者と同じ agent_id が
   関係のない子に付く、hook の置き場と同じ親の下の別のディレクトリの skills/bb-writ を読み込んだ子（same_entry）、先頭の行の道筋が
   空か相対で、hook の作業ディレクトリから解くと入口の置き場か、その隣の skills/bb-writ になる。
 - 入口を呼ばないセッションは止めない。書き手の本文や道具の結果、ほかのスラッシュの引数に写った印は、入口を呼んだ印と数えない。
-  Codex と Grok Build では止めない（入口の文だけ）。macOS の実物は確かめていない。
+  Codex と Grok Build では止めない（入口の文だけ）。綴りの違う道筋は、置き場が在れば device と inode で比べる。macOS の実物の
+  Claude Code では流していない。
 """
 import glob
 import json
@@ -370,10 +373,13 @@ def first_row(path: str):
 
 def same_entry(base: str, entry: str) -> bool:
     """先頭の行の道筋 base が、hook の置き場の入口 entry（<親>/<名前>/skills/bb-writ）と同じ入口か。同じ場所か、同じ親の下の別の
-    置き場（バージョンの兄弟）の skills/bb-writ（<親>/<別の名前>/skills/bb-writ）なら同じ入口と数える。どちらも実体の道筋に直し、道筋の部品で
-    比べる（違ってよいのは <名前> の 1 段だけ。文字列の前方一致では比べない）。同じ場所は、先に実体の道筋の一致で見る（入口の
-    skills/bb-writ 自体が symlink の置き場では、実体の道筋が skills/bb-writ で終わらないので、兄弟の比べには当たらない）。置き場が
-    在るかと、名前の形（バージョンの文字列か）は見ない。
+    置き場（バージョンの兄弟）の skills/bb-writ（<親>/<別の名前>/skills/bb-writ）なら同じ入口と数える。どちらも実体の道筋に直す。同じ場所は、
+    先に、実体の道筋の一致か、両方が在って同じ実体（os.path.samefile。同じ device と inode）かで見る（入口の skills/bb-writ 自体が
+    symlink の置き場では、実体の道筋が skills/bb-writ で終わらないので、兄弟の比べには当たらない）。兄弟は道筋の部品で比べる（違って
+    よいのは <名前> の 1 段だけ。末尾の skills/bb-writ は文字列のまま比べる。文字列の前方一致では比べない）。<親> は、部品の一致か、
+    両方が在って同じ実体かで見る。realpath は綴り（大文字小文字・Unicode の正規化）をそろえないので、綴りをそろえる置き場（macOS の
+    APFS の既定・WSL2 の drvfs）で同じ場所を別の綴りで書いた道筋は、device と inode で同じと数える。比べられない（無い・権限が無い）
+    ときは、文字列の比べの結果のまま（置き場が無くても文字列で比べる）。名前の形（バージョンの文字列か）は見ない。
 
     理由: cache に写すプラグインの置き場は cache/<marketplace>/<plugin>/<バージョン>/ で、更新のたびに変わる（公式の文書 plugins/loading）。
     前のバージョンの置き場で始まった指揮者の先頭の行は、前のバージョンの置き場を指したまま続く。
@@ -382,10 +388,19 @@ def same_entry(base: str, entry: str) -> bool:
     （例: 置き場がホームの直下なら、ホームの .claude/skills/bb-writ）。
     守らない範囲は module の docstring。"""
     base, entry = os.path.realpath(base), os.path.realpath(entry)
-    if base == entry:
+    if base == entry or same_file(base, entry):
         return True
     b, e = base.split(os.sep), entry.split(os.sep)
-    return len(b) == len(e) >= 4 and b[-2:] == e[-2:] == ["skills", "bb-writ"] and b[:-3] == e[:-3]
+    return (min(len(b), len(e)) >= 4 and b[-2:] == e[-2:] == ["skills", "bb-writ"]
+            and (b[:-3] == e[:-3] or same_file(os.sep.join(b[:-3]), os.sep.join(e[:-3]))))
+
+
+def same_file(a: str, b: str) -> bool:
+    """a と b が、在る同じ実体（同じ device と inode）か。比べられない（無い・権限が無い・道筋に NUL がある）なら偽。"""
+    try:
+        return os.path.samefile(a, b)
+    except (OSError, ValueError):
+        return False
 
 
 def entry_row(row) -> bool:
