@@ -380,7 +380,7 @@ def same_entry(base: str, entry: str) -> bool:
     先に、実体の道筋の一致か、両方が在って同じ実体（os.path.samefile。同じ device と inode）かで見る（入口の skills/bb-writ 自体が
     symlink の置き場では、実体の道筋が skills/bb-writ で終わらないので、兄弟の比べには当たらない）。兄弟は道筋の部品で比べる（違って
     よいのは <名前> の 1 段だけ。末尾の skills/bb-writ は文字列のまま比べる。文字列の前方一致では比べない）。<親> は、部品の一致か、
-    両方が在って同じ実体かで見る。realpath は綴り（大文字小文字・Unicode の正規化）をそろえないので、綴りをそろえる置き場（大文字小文字なら、
+    両方が在って同じ実体かで見る（どちらも、道筋の段の数が同じときだけ）。realpath は綴り（大文字小文字・Unicode の正規化）をそろえないので、綴りをそろえる置き場（大文字小文字なら、
     macOS の APFS の既定と WSL2 の drvfs）で同じ場所を別の綴りで書いた道筋は、device と inode で同じと数える。比べられない（無い・権限が無い）
     ときは、文字列の比べの結果のまま（置き場が無くても文字列で比べる）。名前の形（バージョンの文字列か）は見ない。
 
@@ -399,10 +399,10 @@ def same_entry(base: str, entry: str) -> bool:
 
 
 def same_file(a: str, b: str) -> bool:
-    """a と b が、在る同じ実体（同じ device と inode）か。比べられない（無い・権限が無い）なら偽。"""
+    """a と b が、在る同じ実体（同じ device と inode）か。比べられない（無い・権限が無い・道筋に NUL がある）なら偽。"""
     try:
         return os.path.samefile(a, b)
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 
