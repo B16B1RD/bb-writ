@@ -726,6 +726,27 @@ def fs_rules(argv: list) -> dict:
     return dict(re.findall(r'"([^"]+)"\s*=\s*"(read|write|deny)"', table))
 
 
+# WSL2 の実物の mountinfo の行（drvfs でない 9p の行と、drvfs の 2 行。3 行目の super オプションには符号でない空白が入る）
+DRIVERS_LINE = ("349 352 0:36 / /usr/lib/wsl/drivers ro,nosuid,nodev,noatime - 9p drivers ro,aname=drivers;fmask=222;dmask=222,"
+                "cache=0x5,access=client,msize=65536,trans=fd,rfd=8,wfd=8")
+REAL_MOUNTINFO = DRIVERS_LINE + "\n" + textwrap.dedent(r"""
+    401 352 0:114 / /mnt/c rw,noatime - 9p C:\134 rw,aname=drvfs;path=C:\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=6,wfd=6
+    798 352 0:127 / /Docker/host rw,noatime - 9p C:\134Program\040Files\134Docker\134Docker\134resources rw,aname=drvfs;path=C:\Program Files\Docker\Docker\resources;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=3,wfd=3
+""").lstrip()
+
+
+def drvfs_line(mount, n: int = 0) -> str:
+    """mount をマウント先にした drvfs の 1 行（道筋の空白・タブ・改行・\\ は、カーネルと同じく 8 進の符号で書く）。"""
+    m = str(mount).replace("\\", "\\134").replace(" ", "\\040").replace("\t", "\\011").replace("\n", "\\012")
+    return (f"{500 + n} 352 0:{200 + n} / {m} rw,noatime - 9p C:\\134 rw,aname=drvfs;path=C:\\;uid=1000;gid=1000;symlinkroot=/mnt/,"
+            "cache=0x5,access=client,msize=65536,trans=fd,rfd=6,wfd=6")
+
+
+def inside(d, *mounts) -> bool:
+    """d を解いた道筋が、mounts のどれかの下に在るか（マウントそのものは数えない）。"""
+    return any(Path(m) in Path(os.path.realpath(d)).parents for m in mounts)
+
+
 def stop_leftover(pid: int):
     """テストの偽の子が残した sleep 600 と回し役だけを止める（番号が別のプロセスに使い回されていたら触らない）。"""
     try:
@@ -761,7 +782,9 @@ class TestLaunch(unittest.TestCase):
         # 読まないように（全体の設定を渡すテストは、env_extra で上書きする）。切り離しそのものを確かめるテストは無い
         # （外しても、全体の設定がテストの git の動きを変えない環境では落ちない）
         from unittest import mock
-        no_global = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        # BB_WRIT_MOUNTINFO: 起こす launcher が、動かす機械の drvfs のマウント（WSL2 の開発機の実物の /mnt/c）を見て拒む一覧を
+        # 変えないように、空の mountinfo を渡す（drvfs のマウントを見るテストは、env_extra で偽の mountinfo に向ける）
+        no_global = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "BB_WRIT_MOUNTINFO": os.devnull})
         no_global.start()
         self.addCleanup(no_global.stop)
         self.tmp = tempfile.TemporaryDirectory()
@@ -4399,12 +4422,16 @@ class TestLaunch(unittest.TestCase):
                 self.assertFalse(self.args_file.exists())
 
     def worktree(self, name="r"):
-        repo, wt = self.cwd / name, self.cwd / (name + "-wt")
+        repo = self.cwd / name
+        return repo, self.linked(repo, self.cwd / (name + "-wt"))
+
+    def linked(self, repo: Path, wt: Path) -> Path:
+        """repo を共通ディレクトリにした linked worktree の wt（偽の子の報告が引く a.txt を置く）。"""
         subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
         subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "i"], check=True)
         subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "bb-writ/t1", str(wt)], check=True)
         (wt / "a.txt").write_text("x\n")
-        return repo, wt
+        return wt
 
     def test_only_a_child_counted_as_a_review_is_told_to_write_the_triage(self):
         """work.py が審査に数える子（読み取り専用・ok・head あり）にだけ、直す前に指摘の扱いを書けと出す。
@@ -5281,6 +5308,392 @@ launch.claude_reads = claude_reads
                                   env_extra={"SSH_AUTH_SOCK": "/s", "BB_WRIT_STATE_DIR": str(home / "state")})  # 書く子は変えない（別に扱う）
         self.assertNotIn("deny = ", self.grok_profile_of(*self.grok_argv()))
         self.assertIn("SSH_AUTH_SOCK", set(json.loads(Path(str(self.args_file) + ".allenv").read_text())))
+
+    # 読みを拒む一覧を見る 4 種類の子: 読み取り専用の Claude Code・Claude Code の書く子・読み取り専用の Codex・読み取り専用の Grok
+    DRVFS_KINDS = (("claude", ()), ("claude", ("--write",)), ("codex", ()), ("grok", ()))
+
+    def mountinfo(self, *mounts, name="mountinfo"):
+        """mounts をマウント先にした drvfs の行と、drvfs でない 9p の行（aname=drivers）を書いた偽の mountinfo。"""
+        f = Path(self.tmp.name) / name
+        f.write_text("\n".join([DRIVERS_LINE, *(drvfs_line(m, i) for i, m in enumerate(mounts))]) + "\n")
+        return f
+
+    def denied_by(self, host):
+        """直前に起こした子の、読みを拒む一覧（Claude Code は denyRead、Codex は filesystem の deny、Grok は sandbox.toml の deny）。"""
+        if host == "grok":
+            profile = self.grok_profile_of(*self.grok_argv())
+            return json.loads(profile.split("deny = ", 1)[1].splitlines()[0]) if "deny = " in profile else []
+        argv = json.loads(self.args_file.read_text())
+        if host == "codex":
+            return [k for k, v in fs_rules(argv).items() if v == "deny"]
+        return json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]["denyRead"]
+
+    def drvfs_target(self, write: bool, base: Path, name: str) -> Path:
+        """base の下の対象。書く子は linked worktree（共通ディレクトリも base の下）、読み取り専用の子はふつうのディレクトリ。"""
+        if write:
+            return self.linked(base / f"{name}-repo", base / f"{name}-wt")
+        (base / name).mkdir(parents=True)
+        (base / name / "a.txt").write_text("x\n")
+        return base / name
+
+    def test_drvfs_mounts_reads_only_the_drvfs_lines_of_mountinfo(self):
+        launch = load_launch()
+        self.assertEqual(launch.drvfs_mounts(REAL_MOUNTINFO), [Path("/mnt/c"), Path("/Docker/host")])
+        opts = "rw,aname=drvfs;path=C:\\;uid=1000"
+        for line, want in ((f"1 2 0:1 / /mnt/a\\040b\\011c\\134d rw - 9p C:\\134 {opts}", ["/mnt/a b\tc\\d"]),  # 符号を解く
+                           (f"1 2 0:1 /Users /mnt/bind rw - 9p C:\\134 {opts}", ["/mnt/bind"]),  # bind（root が / でない）は 5 番目の欄
+                           (f"1 2 0:1 / /mnt/opt rw shared:1 master:2 - 9p C:\\134 {opts}", ["/mnt/opt"]),  # 任意の欄の後の区切り
+                           (f"1 2 0:1 / /mnt/nfs rw - nfs C:\\134 {opts}", []),  # fstype が 9p でない
+                           (f"1 2 0:1 / /mnt/wsl1 rw - drvfs C:\\134 {opts}", []),  # WSL1 の形（守らない範囲）
+                           ("1 2 0:1 / /mnt/d2 rw - 9p D:\\134 rw,aname=drvfs2;path=D:\\", []),
+                           ("1 2 0:1 / /mnt/other rw - 9p C:\\134 rw,aname=other;path=C:\\aname=drvfs;x", []),
+                           ("1 2 0:1 / /mnt/last rw - 9p C:\\134 rw,cache=0x5,aname=drvfs", ["/mnt/last"]),  # 最後の項目・; なし
+                           ("1 2 0:1 / /mnt/sp rw - 9p C:\\134 rw,path=C:\\Program Files,aname=drvfs", ["/mnt/sp"]),  # 符号でない空白の後ろ
+                           # 道筋の中の、符号で書かれない空白・行の区切りの文字（行は \n だけで、欄は " " だけで割る）
+                           ("1 2 0:1 / /mnt/u\u3000x rw - 9p C:\\134 rw,aname=drvfs", ["/mnt/u\u3000x"]),
+                           ("1 2 0:1 / /mnt/u\u2028x rw - 9p C:\\134 rw,aname=drvfs", ["/mnt/u\u2028x"]),
+                           ("1 2 0:1 / /mnt/u\x85x rw - 9p C:\\134 rw,aname=drvfs", ["/mnt/u\x85x"]),
+                           ("1 2 0:1 / /mnt/short rw - 9p C:\\134", []), ("1 2 0:1 / /mnt/end rw -", []),  # 欄が足りない
+                           (f"1 2 0:1 / /mnt/nosep rw 9p C:\\134 {opts}", []), ("1 2", []), ("", [])):  # 区切りが無い・空の行
+            with self.subTest(line=line):
+                self.assertEqual(launch.drvfs_mounts(line), [Path(p) for p in want])
+                self.assertEqual(launch.drvfs_mounts(f"\n{line}\n\n"), [Path(p) for p in want])  # 空行を挟んでも
+        twice = REAL_MOUNTINFO + drvfs_line("/mnt/c") + "\n"  # 同じマウント先の 2 行は 1 つ
+        self.assertEqual(launch.drvfs_mounts(twice), [Path("/mnt/c"), Path("/Docker/host")])
+
+    def test_drvfs_denies_spares_the_mounts_holding_what_the_child_needs(self):
+        from unittest import mock
+        launch = load_launch()
+        t = Path(self.tmp.name).resolve()
+        a, b, gone = t / "win-a", t / "win-b", t / "win-gone"
+        (a / "deep" / "er").mkdir(parents=True)
+        (t / "win-abc" / "x").mkdir(parents=True)  # A と同じ接頭辞の兄弟（A の中ではない）
+        b.mkdir()
+        (t / "outside" / "proj").mkdir(parents=True)
+        (t / "outside" / "link").symlink_to(a / "deep")  # マウントの外に置いた、A の中を指す symlink
+        info = self.mountinfo(a, b, gone)
+
+        def denies(needed, f=info):
+            with mock.patch.dict(os.environ, {"BB_WRIT_MOUNTINFO": str(f)}):
+                return launch.drvfs_denies(needed)
+        self.assertEqual(denies([t / "outside" / "proj"]), [a, b])  # 無い道筋のマウント先は返さない
+        self.assertEqual(denies([a / "deep" / "er"]), [b])
+        self.assertEqual(denies([t / "outside" / "link"]), [b])
+        self.assertEqual(denies([a]), [b])
+        self.assertEqual(denies([t / "win-abc" / "x"]), [a, b])  # 道筋の境界で比べる（文字列の前方一致でない）
+        self.assertEqual(denies([t / "outside" / "proj"], t / "no-mountinfo"), [])  # /proc の無い OS
+        self.assertEqual(denies([t / "outside" / "proj"], self.mountinfo(name="no-drvfs")), [])
+
+    def test_drvfs_mounts_without_the_target_are_denied_whole_and_absorb_denies_inside(self):
+        """対象の外の drvfs のマウントは丸ごと拒み、その中に入る拒否（~/.aws の行き先など）は一覧に残さない（Codex の bwrap は、マウントと
+        中の場所を別々に書くと起動しなかった）。無い道筋のマウント先は書かない。"""
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        a, b, gone = t / "win-a", t / "win-b", t / "win-gone"
+        for d in (a / "aws", a / "Users" / "x", a / "inner", b):
+            d.mkdir(parents=True)
+        (home / ".aws").symlink_to(a / "aws")
+        info = self.mountinfo(a, b, gone, a / "inner")  # A の中の、入れ子の drvfs のマウントも A に畳む
+        for i, (host, extra) in enumerate(self.DRVFS_KINDS):
+            with self.subTest(host=host, extra=extra):
+                target = self.drvfs_target(bool(extra), self.grok_target().resolve() if host == "grok" else t / "work", f"out{i}")
+                rc, rec = self.run_launch(host, extra=list(extra), cwd=target)
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                self.assertTrue([d for d in self.denied_by(host) if inside(d, a)], "マウントが無いとき、A の中（~/.aws の行き先）を拒んでいない")
+                rc, rec = self.run_launch(host, extra=list(extra), cwd=target, env_extra={"BB_WRIT_MOUNTINFO": str(info)})
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                denied = self.denied_by(host)
+                self.assertTrue({str(a), str(b)} <= set(denied), f"マウント A・B が拒む一覧に無い: {denied}")
+                self.assertNotIn(str(gone), denied, "無い道筋のマウント先が拒む一覧に在る")
+                self.assertNotIn(str(home / ".aws"), denied, "A の中を指す ~/.aws が、マウントに畳まれずに残っている")
+                self.assertEqual([d for d in denied if inside(d, a, b)], [], "マウント A・B の中に入る拒否が残っている")
+
+    def test_a_drvfs_mount_holding_the_target_stays_readable_whole(self):
+        """対象を含む drvfs のマウントは拒まず、中の兄弟を 1 つずつ拒む形にもしない（拒む中の場所は、マウントが無いときと同じ）。"""
+        t = Path(self.tmp.name).resolve()
+        b = t / "win-b"
+        b.mkdir()
+        for i, (host, extra) in enumerate(self.DRVFS_KINDS):
+            with self.subTest(host=host, extra=extra):
+                a = (self.grok_target().resolve() if host == "grok" else t) / f"win-a{i}"
+                for d in (a / "aws", a / "sibling", a / "deep"):
+                    d.mkdir(parents=True)
+                (a / "file.txt").write_text("x")
+                self.home = t / f"home{i}"
+                self.home.mkdir()
+                (self.home / ".aws").symlink_to(a / "aws")
+                target = self.drvfs_target(bool(extra), a / "deep", "t")
+                runs = {}
+                for which, info in (("none", os.devnull), ("drvfs", self.mountinfo(a, b, name=f"mountinfo{i}"))):
+                    rc, rec = self.run_launch(host, extra=list(extra), cwd=target, env_extra={"BB_WRIT_MOUNTINFO": str(info)})
+                    self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                    runs[which] = self.denied_by(host)
+                self.assertNotIn(str(a), runs["drvfs"], "対象を含むマウント A が拒む一覧に在る")
+                self.assertIn(str(b), runs["drvfs"], "対象を含まないマウント B が拒む一覧に無い")
+                self.assertEqual(sorted(d for d in runs["drvfs"] if inside(d, a)), sorted(d for d in runs["none"] if inside(d, a)),
+                                 "A の中で拒む場所が、マウントが無いときと違う（兄弟を 1 つずつ拒んでいる）")
+
+    def test_a_drvfs_mount_holding_the_git_common_dir_stays_readable(self):
+        """対象はマウントの外で、linked worktree の共通ディレクトリ（書く子は管理ディレクトリも）が drvfs のマウントの中。"""
+        t = Path(self.tmp.name).resolve()
+        a = t / "win-a"
+        a.mkdir()
+        for i, (host, extra) in enumerate(self.DRVFS_KINDS):
+            with self.subTest(host=host, extra=extra):
+                b = t / f"win-b{i}"
+                b.mkdir()
+                base = self.grok_target().resolve() if host == "grok" else t / f"out{i}"
+                target = self.linked(b / "repo", base / "wt")
+                rc, rec = self.run_launch(host, extra=list(extra), cwd=target, env_extra={"BB_WRIT_MOUNTINFO": str(self.mountinfo(a, b))})
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                denied = self.denied_by(host)
+                self.assertIn(str(a), denied, "対象と共通ディレクトリを含まないマウント A が拒む一覧に無い")
+                self.assertNotIn(str(b), denied, "Git の共通ディレクトリを含むマウント B が拒む一覧に在る")
+
+    def test_a_drvfs_mount_holding_the_writers_worktree_stays_readable(self):
+        """Claude Code の書く子の作業場所（linked worktree）だけがマウントの中で、元のリポジトリ（共通ディレクトリ）は外。"""
+        t = Path(self.tmp.name).resolve()
+        a, b = t / "win-a", t / "win-b"
+        for d in (a, b):
+            d.mkdir()
+        wt = self.linked(t / "repo-out", a / "wt")
+        rc, rec = self.run_launch("claude", extra=["--write"], cwd=wt, env_extra={"BB_WRIT_MOUNTINFO": str(self.mountinfo(a, b))})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        denied = self.denied_by("claude")
+        self.assertNotIn(str(a), denied, "書く子の作業場所を含むマウント A が拒む一覧に在る")
+        self.assertIn(str(b), denied, "子に渡す場所を含まないマウント B が拒む一覧に無い")
+
+    def test_a_drvfs_mount_holding_the_work_record_stays_readable_for_the_claude_writer(self):
+        t = Path(self.tmp.name).resolve()
+        a, b = t / "win-a", t / "win-b"
+        for d in (a / "state", b):
+            d.mkdir(parents=True)
+        _, wt = self.worktree("rec")
+        rc, rec = self.run_launch("claude", extra=["--write"], cwd=wt,
+                                  env_extra={"BB_WRIT_STATE_DIR": str(a / "state"), "BB_WRIT_MOUNTINFO": str(self.mountinfo(a, b))})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        denied = self.denied_by("claude")
+        self.assertNotIn(str(a), denied, "作業の記録を含むマウント A が拒む一覧に在る")
+        self.assertIn(str(b), denied, "子に渡す場所を含まないマウント B が拒む一覧に無い")
+
+    def test_a_drvfs_mount_holding_the_record_stays_readable_only_for_the_auditor(self):
+        """読み取り専用の Claude Code の子のうち、監査役（--audit）だけが作業の記録を読むので、記録を含むマウントを拒まない。"""
+        t = Path(self.tmp.name).resolve()
+        a, b = t / "win-a", t / "win-b"
+        for d in (a / "state", b):
+            d.mkdir(parents=True)
+        target = self.drvfs_target(False, t / "work", "t")
+        info = self.mountinfo(a, b)
+        for audit in (True, False):
+            with self.subTest(audit=audit):
+                rc, rec = self.run_launch("claude", cwd=target, extra=["--audit"] if audit else [],
+                                          env_extra={"BB_WRIT_STATE_DIR": str(a / "state"), "BB_WRIT_MOUNTINFO": str(info)})
+                self.assertEqual(rc, 0, rec)
+                denied = self.denied_by("claude")
+                self.assertEqual(str(a) in denied, not audit, "監査役で、作業の記録を含むマウント A が拒む一覧に在る" if audit
+                                 else "監査役でない子で、作業の記録を含むマウント A が拒む一覧に無い")
+                self.assertIn(str(b), denied, "子に渡す場所を含まないマウント B が拒む一覧に無い")
+
+    def test_a_drvfs_mount_holding_the_skills_stays_readable_only_for_the_auditor(self):
+        """監査役（--audit）は bb-writ のスキル（launcher 自身の置き場の skills）を読むので、それを含むマウントを拒まない。
+        前提は test_a_drvfs_mount_holding_the_launcher_stays_readable_for_the_claude_writer_only と同じ（一時の置き場が launcher の置き場の外）。"""
+        info = self.mountinfo(ROOT)
+        target = self.drvfs_target(False, Path(self.tmp.name).resolve() / "work", "t")
+        for audit in (True, False):
+            with self.subTest(audit=audit):
+                rc, rec = self.run_launch("claude", cwd=target, extra=["--audit"] if audit else [], env_extra={"BB_WRIT_MOUNTINFO": str(info)})
+                self.assertEqual(rc, 0, rec)
+                self.assertEqual(str(ROOT) in self.denied_by("claude"), not audit,
+                                 "監査役で、スキルを含む launcher 自身の置き場のマウントが拒む一覧に在る" if audit
+                                 else "監査役でない子で、launcher 自身の置き場のマウントが拒む一覧に無い")
+
+    def test_a_drvfs_mount_holding_an_out_of_the_place_stays_readable_only_for_the_auditor(self):
+        """監査役（--audit）は、同じ対象を --cwd にして立てた前の子の out を読むので、それを含むマウント A を拒まない。"""
+        t = Path(self.tmp.name).resolve()
+        a, b = t / "win-a", t / "win-b"
+        for d in (a, b):
+            d.mkdir()
+        target = self.drvfs_target(False, t / "work", "t")
+        out = a / "out-earlier"
+        rc, rec = self.run_launch("claude", cwd=target, extra=["--out", str(out)])  # 前の子（マウントは見せない）
+        self.assertEqual((rc, rec["status"], rec["out"]), (0, "ok", str(out)), rec)
+        info = self.mountinfo(a, b)
+        for audit in (True, False):
+            with self.subTest(audit=audit):
+                rc, rec = self.run_launch("claude", cwd=target, extra=["--audit"] if audit else [], env_extra={"BB_WRIT_MOUNTINFO": str(info)})
+                self.assertEqual(rc, 0, rec)
+                denied = self.denied_by("claude")
+                self.assertEqual(str(a) in denied, not audit, "監査役で、前の子の out を含むマウント A が拒む一覧に在る" if audit
+                                 else "監査役でない子で、前の子の out を含むマウント A が拒む一覧に無い")
+                self.assertIn(str(b), denied, "子に渡す場所を含まないマウント B が拒む一覧に無い")
+
+    def test_a_drvfs_mount_holding_the_git_config_dir_stays_readable_for_the_claude_writer(self):
+        """Claude Code の書く子に読ませる ~/.config/git（allowRead）が、マウント B の中を指す symlink。"""
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        a, b = t / "win-a", t / "win-b"
+        for d in (a, b / "git", home / ".config"):
+            d.mkdir(parents=True)
+        (home / ".config" / "git").symlink_to(b / "git")
+        _, wt = self.worktree("gitxdg")
+        rc, rec = self.run_launch("claude", extra=["--write"], cwd=wt, env_extra={"BB_WRIT_MOUNTINFO": str(self.mountinfo(a, b))})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        denied = self.denied_by("claude")
+        self.assertNotIn(str(b), denied, "読ませる ~/.config/git の行き先を含むマウント B が拒む一覧に在る")
+        self.assertIn(str(a), denied, "子に渡す場所を含まないマウント A が拒む一覧に無い")
+
+    def test_a_drvfs_mount_holding_the_home_tools_stays_readable_for_the_claude_reader(self):
+        """ホームがマウント A の中に在り、読み取り専用の Claude Code の子に、ホームのドットのディレクトリを道具の置き場として戻す。"""
+        t = Path(self.tmp.name).resolve()
+        a, b = t / "win-a", t / "win-b"
+        home = self.home = a / "home"
+        for d in (home / ".tool", b):
+            d.mkdir(parents=True)
+        target = self.drvfs_target(False, t / "work", "t")
+        rc, rec = self.run_launch("claude", cwd=target, env_extra={"BB_WRIT_MOUNTINFO": str(self.mountinfo(a, b))})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        argv = json.loads(self.args_file.read_text())
+        fs = json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]
+        self.assertIn(str(home / ".tool"), fs["allowRead"], "ホームのドットのディレクトリが戻されていない（試験の前提）")
+        self.assertNotIn(str(a), fs["denyRead"], "戻す道具の置き場を含むマウント A が拒む一覧に在る")
+        self.assertIn(str(b), fs["denyRead"], "子に渡す場所を含まないマウント B が拒む一覧に無い")
+
+    def test_a_drvfs_mount_holding_the_cli_stays_readable_for_codex_and_grok(self):
+        """読み取り専用の Codex・Grok の子が残す CLI の本体（偽の CLI の置き場）が、マウントの中。"""
+        t = Path(self.tmp.name).resolve()
+        cli, b = self.bin.resolve(), t / "win-b"
+        b.mkdir()
+        info = self.mountinfo(cli, b)
+        for host in ("codex", "grok"):
+            with self.subTest(host=host):
+                target = self.drvfs_target(False, self.grok_target().resolve() if host == "grok" else t / "work", f"t-{host}")
+                rc, rec = self.run_launch(host, cwd=target, env_extra={"BB_WRIT_MOUNTINFO": str(info)})
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                denied = self.denied_by(host)
+                self.assertNotIn(str(cli), denied, "CLI の本体を含むマウントが拒む一覧に在る")
+                self.assertIn(str(b), denied, "子に渡す場所を含まないマウント B が拒む一覧に無い")
+
+    def test_codex_and_grok_writers_get_no_drvfs_denies(self):
+        """drvfs のマウントの拒否は、Codex・Grok の書く子には掛けない（守らない範囲）。"""
+        t = Path(self.tmp.name).resolve()
+        a, b = t / "win-a", t / "win-b"
+        for d in (a, b):
+            d.mkdir()
+        info = self.mountinfo(a, b)
+        for host in ("codex", "grok"):
+            with self.subTest(host=host):
+                _, wt = self.worktree(f"w-{host}")
+                rc, rec = self.run_launch(host, extra=["--write"], cwd=wt, env_extra={"BB_WRIT_MOUNTINFO": str(info)})
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                passed = [self.args_file.read_text()]  # 子に渡った引数（と、偽の子が書いた環境）
+                if host == "grok":
+                    passed.append((Path(self.grok_argv()[1]["GROK_HOME"]) / "sandbox.toml").read_text())
+                for text in passed:
+                    for m in (a, b):
+                        self.assertNotIn(str(m), text, f"書く子に、マウント {m.name} の道筋が渡っている")
+
+    def test_a_drvfs_mount_holding_the_git_global_config_stays_readable(self):
+        """子の git が読む Git の全体の設定のファイル（GIT_CONFIG_GLOBAL と include.path の先。在るものだけ）を含むマウントは拒まない。
+        読み取り専用の Claude Code の子は、symlink を通る設定のファイルを戻さないので、その行き先のマウントは拒む。"""
+        self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        a, b = t / "win-a", t / "win-b"
+        for d in (a, b):
+            d.mkdir()
+        (b / "inc").write_text("")
+        (b / "gitconfig").write_text("")
+        (t / "gitconfig-include").write_text(f"[include]\n\tpath = {b / 'inc'}\n")
+        (t / "gitconfig-link").symlink_to(b / "gitconfig")
+        (t / "gitconfig-missing").write_text(f"[include]\n\tpath = {b / 'gone'}\n")
+        info = self.mountinfo(a, b)
+        all_kinds = {(h, e) for h, e in self.DRVFS_KINDS}
+        for case, conf, spared in (("include", t / "gitconfig-include", all_kinds),
+                                   ("symlink", t / "gitconfig-link", all_kinds - {("claude", ())}),
+                                   ("missing", t / "gitconfig-missing", set())):
+            for i, (host, extra) in enumerate(self.DRVFS_KINDS):
+                with self.subTest(case=case, host=host, extra=extra):
+                    target = self.drvfs_target(bool(extra), self.grok_target().resolve() if host == "grok" else t / "work", f"{case}{i}")
+                    rc, rec = self.run_launch(host, extra=list(extra), cwd=target,
+                                              env_extra={"GIT_CONFIG_GLOBAL": str(conf), "BB_WRIT_MOUNTINFO": str(info)})
+                    self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                    denied = self.denied_by(host)
+                    self.assertEqual(str(b) in denied, (host, extra) not in spared,
+                                     "この子に読ませる Git の全体の設定のファイルを含まないマウント B が拒む一覧に無い"
+                                     if (host, extra) not in spared else "この子に読ませる Git の全体の設定のファイルを含むマウント B が拒む一覧に在る")
+                    self.assertIn(str(a), denied, "子に渡す場所を含まないマウント A が拒む一覧に無い")
+
+    def test_git_config_files_only_spare_drvfs_mounts_not_credential_places(self):
+        """Git の全体の設定のファイルは、drvfs のマウントを拒まない判定にだけ使い、読み取り専用の Codex・Grok の子に残すもの（keep）には
+        足さない。include の先が認証情報の置き場（~/.ssh）の中でも、~/.ssh は丸ごと拒み、中を 1 つずつ拒む形に割らない。"""
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        ssh = home / ".ssh"
+        ssh.mkdir()
+        (ssh / "git-include").write_text("")
+        (ssh / "id_ed25519").write_text("x")
+        conf = t / "gitconfig-ssh"
+        conf.write_text(f"[include]\n\tpath = {ssh / 'git-include'}\n")
+        for host in ("codex", "grok"):
+            with self.subTest(host=host):
+                target = self.drvfs_target(False, self.grok_target().resolve() if host == "grok" else t / "work", f"t-{host}")
+                rc, rec = self.run_launch(host, cwd=target, env_extra={"GIT_CONFIG_GLOBAL": str(conf)})
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                denied = self.denied_by(host)
+                self.assertIn(str(ssh), denied, "Git の設定の include の先を含む ~/.ssh が、丸ごと拒む一覧に無い")
+                self.assertEqual([d for d in denied if d.startswith(f"{ssh}/")], [], "~/.ssh を、中を 1 つずつ拒む形に割っている")
+
+    def test_a_drvfs_mount_holding_the_launcher_stays_readable_for_the_claude_writer_only(self):
+        """書く子の Bash は launcher 自身の置き場の scripts/work.py を実行する。読み取り専用の子（監査役でない）には渡さない。
+        前提: 一時の置き場が launcher の置き場（リポジトリ）の下に在ると、対象が launcher の置き場の中になり、読み取り専用の子でも
+        そのマウントを拒まないので、この試験は落ちる（TMPDIR をリポジトリの下に向けて確かめた）。"""
+        info = self.mountinfo(ROOT)
+        _, wt = self.worktree("own")
+        rc, rec = self.run_launch("claude", extra=["--write"], cwd=wt, env_extra={"BB_WRIT_MOUNTINFO": str(info)})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        self.assertNotIn(str(ROOT), self.denied_by("claude"), "書く子で、launcher 自身の置き場のマウントが拒む一覧に在る")
+        rc, rec = self.run_launch("claude", cwd=wt, env_extra={"BB_WRIT_MOUNTINFO": str(info)})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        self.assertIn(str(ROOT), self.denied_by("claude"), "読み取り専用の子で、launcher 自身の置き場のマウントが拒む一覧に無い")
+
+    def test_a_resumed_child_reads_the_mountinfo_again_for_drvfs(self):
+        """続き（--resume）の起動も、mountinfo をその時点で読み直す。"""
+        t = Path(self.tmp.name).resolve()
+        a, b = t / "win-a", t / "win-b"
+        for d in (a, b):
+            d.mkdir()
+        rc, first = self.run_launch("claude", extra=["--timeout", "2"],
+                                    env_extra={"FAKE_HANG": "1", "BB_WRIT_MOUNTINFO": str(self.mountinfo(a, name="mountinfo-a"))})
+        self.assertEqual(first["status"], "timeout", first)
+        denied = self.denied_by("claude")
+        self.assertIn(str(a), denied, "最初の起動で、マウント A が拒む一覧に無い")
+        self.assertNotIn(str(b), denied, "最初の起動の mountinfo に無いマウント B が拒む一覧に在る")
+        rc, again = self.run_launch(None, extra=["--resume", first["out"]], env_extra={"BB_WRIT_MOUNTINFO": str(self.mountinfo(a, b, name="mountinfo-ab"))})
+        self.assertEqual((rc, again["status"]), (0, "ok"), again)
+        self.assertTrue({str(a), str(b)} <= set(self.denied_by("claude")), "続きの起動で、読み直した mountinfo のマウント A・B が拒む一覧に無い")
+
+    def test_mountinfo_without_drvfs_lines_changes_no_denies(self):
+        """drvfs の行が無い mountinfo（drvfs でない 9p の行だけ）・空の mountinfo・無い mountinfo で、拒む一覧は同じで、ホーム・設定・
+        状態の置き場の外を拒まない（macOS・ふつうの Linux では何も変わらない）。"""
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        (home / ".ssh").mkdir()
+        (home / ".npmrc").write_text("x")
+        empty = t / "empty-mountinfo"
+        empty.write_text("")
+        roots = [home, self.cfg.resolve(), self.state.resolve()]
+        for i, (host, extra) in enumerate(self.DRVFS_KINDS):
+            with self.subTest(host=host, extra=extra):
+                target = self.drvfs_target(bool(extra), self.grok_target().resolve() if host == "grok" else t / "work", f"t{i}")
+                runs = []
+                for info in (os.devnull, self.mountinfo(name="no-drvfs"), empty, t / "no-mountinfo"):
+                    rc, rec = self.run_launch(host, extra=list(extra), cwd=target, env_extra={"BB_WRIT_MOUNTINFO": str(info)})
+                    self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                    runs.append(sorted(self.denied_by(host)))
+                self.assertEqual(runs, [runs[0]] * len(runs), "drvfs の行が無い mountinfo の形で、拒む一覧が変わった")
+                self.assertTrue(runs[0], "拒む一覧が空")
+                real = {d: Path(os.path.realpath(d)) for d in runs[0]}  # 設定・状態の置き場は、解く前と解いた道筋の両方で拒む
+                self.assertEqual([d for d in runs[0] if not any(r == real[d] or r in real[d].parents for r in roots)], [],
+                                 "ホーム・設定・状態の置き場の外を拒んでいる")
 
     def test_grok_parent_api_key_is_not_passed(self):
         self.run_launch("grok", cwd=self.grok_target(), env_extra={"XAI_API_KEY": "k"})
