@@ -2612,6 +2612,21 @@ class TestOpRun(unittest.TestCase):
         self.assertIn("release 4", said)
         self.assertEqual(self.w("claim", "--dir", str(self.wt), "--holder", "B", "--holder-stopped", "止まったと言われた")[0], 0)  # 終われば取れる
 
+    def test_a_claim_on_a_live_lease_while_the_command_runs_does_not_offer_the_declaration(self):
+        """op run のコマンドが動いている間に、期限内の担当へ --holder-stopped なしで claim すると、3 で、理由に op run の実行中を名指し、
+        --holder-stopped を勧めない（how の鍵も、--holder-stopped の語も無い）。勧めどおりに宣言を付けて打ち直しても、op run の理由で
+        拒まれていた（#99）。"""
+        tok = self.claim()
+        body = ("import json, subprocess, sys; "
+                f"p = subprocess.run([sys.executable, {str(WORK)!r}, 'claim', '--dir', {str(self.wt)!r}, '--holder', 'B'], capture_output=True, text=True); "
+                "got = json.loads(p.stdout); "
+                "print('claim', p.returncode, 'how' in got, '--holder-stopped' in p.stdout + p.stderr); print('reason', got.get('reason'))")
+        rc, r = self.run_op(tok, "push:feat@1", "--reviewed", self.head(), *self.script(body))
+        self.assertEqual(rc, 0, r)
+        said = r["op"]["result"]
+        self.assertIn("claim 3 False False", said)
+        self.assertIn("reason op run の外部操作がまだ動いている", said)
+
     def test_the_lease_of_another_token_is_not_extended(self):
         tok = self.claim()
         body = ("import json, os, time; f = " + repr(str(self.lease_file())) + "; "

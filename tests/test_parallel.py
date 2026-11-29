@@ -2289,6 +2289,41 @@ class TestParallel(unittest.TestCase):
                 self.assertEqual((refused['holder'], refused['expires_in_s'] > 0), ('launcher x', True), refused)
                 self.assertEqual(self.w('status', '--dir', a['dir'])['holder'], 'launcher x')
 
+    def test_resume_without_a_declaration_while_an_op_run_runs_does_not_offer_one(self):
+        """タスクの作業場所で op run が動いている間は、--take-over も --holder-stopped も無い task resume は、期限内の担当にも、期限が
+        切れて 24 時間以内の担当にも、op run の理由で 3 を返し、取れない宣言（--holder-stopped・--take-over）を勧めない（how が無い。#99）。"""
+        a = self.start()
+        pidfile = Path(self.tmp.name) / 'slow.pid'
+        p = subprocess.Popen([sys.executable, '-B', str(WORK), 'op', 'run', '--dir', a['dir'], '--token', a['token'], '--key', 'local:slow',
+                              '--', 'sh', '-c', f'echo $$ > {shlex.quote(str(pidfile))}; exec sleep 20'],
+                             env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def stop():  # test_integrate_waits_for_an_op_run_in_the_checkout_without_offering_to_take_its_lease と同じ片付け
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGTERM)
+                p.wait(timeout=15)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                p.kill()
+        self.addCleanup(stop)
+        rr = Path(a['note']['path']).parent
+        deadline = time.time() + 15
+        while time.time() < deadline and not pidfile.exists():
+            time.sleep(0.05)
+        time.sleep(0.5)
+        self.assertEqual(self.w('status', '--dir', a['dir'])['holder'], 'Claude Code')  # 期限内の担当
+        for when in ('live', 'expired'):
+            with self.subTest(when=when):
+                if when == 'expired':  # 監督役は token が同じ担当を延ばすので、別の token で、切れて 24 時間以内の担当を置く
+                    (rr / 'lease.json').write_text(json.dumps({'token': 'x', 'holder': 'X', 'expires_at': time.time() - 120}))
+                res = subprocess.run([sys.executable, '-B', str(WORK), 'task', 'resume', '--dir', str(self.repo), '--task', a['task'],
+                                     '--holder', 'Codex'], env=self.env, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+                got = json.loads(res.stdout)
+                self.assertIn('op run の外部操作がまだ動いている', got['reason'])
+                self.assertNotIn('how', got)
+                self.assertNotIn('--holder-stopped', res.stdout + res.stderr)
+                self.assertNotIn('--take-over', res.stdout + res.stderr)
+
     def test_a_session_that_took_over_a_recently_expired_task_can_close_it(self):
         """unclosed に出さないだけで、止まった持ち主の続きを task resume --take-over で引き受けたセッションは、期限が切れて
         間もなくても task cleanup で閉じられる（取り直した担当の前の期限で拒否しない）。"""
