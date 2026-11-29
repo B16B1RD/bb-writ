@@ -5328,6 +5328,13 @@ launch.claude_reads = claude_reads
             return [k for k, v in fs_rules(argv).items() if v == "deny"]
         return json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]["denyRead"]
 
+    def skip_if_tmp_under_launcher(self):
+        """一時の置き場が launcher の置き場（リポジトリ）の下に在ると、対象が launcher の置き場の中になり、読み取り専用の子でも
+        launcher の置き場のマウントを拒まないので、それを拒むことを見るテストの前提が崩れる。そのときは理由を出して飛ばす。"""
+        if ROOT in Path(self.tmp.name).resolve().parents:
+            self.skipTest(f"一時の置き場 {self.tmp.name} が launcher の置き場 {ROOT} の下に在り、対象が launcher の置き場の中になるので、"
+                          "このテストの前提（一時の置き場が launcher の置き場の外）が崩れる")
+
     def drvfs_target(self, write: bool, base: Path, name: str) -> Path:
         """base の下の対象。書く子は linked worktree（共通ディレクトリも base の下）、読み取り専用の子はふつうのディレクトリ。"""
         if write:
@@ -5349,6 +5356,9 @@ launch.claude_reads = claude_reads
                            ("1 2 0:1 / /mnt/other rw - 9p C:\\134 rw,aname=other;path=C:\\aname=drvfs;x", []),
                            ("1 2 0:1 / /mnt/last rw - 9p C:\\134 rw,cache=0x5,aname=drvfs", ["/mnt/last"]),  # 最後の項目・; なし
                            ("1 2 0:1 / /mnt/sp rw - 9p C:\\134 rw,path=C:\\Program Files,aname=drvfs", ["/mnt/sp"]),  # 符号でない空白の後ろ
+                           # 区切りの - の後の super オプションにも " - " が在る（Windows 側のフォルダー名 OneDrive - Example。区切りは最初の -）
+                           ("1 2 0:1 / /mnt/od rw - 9p C:\\134Users\\134x\\134OneDrive\\040-\\040Example "
+                            "rw,aname=drvfs;path=C:\\Users\\x\\OneDrive - Example;uid=1000,cache=0x5", ["/mnt/od"]),
                            # 道筋の中の、符号で書かれない空白・行の区切りの文字（行は \n だけで、欄は " " だけで割る）
                            ("1 2 0:1 / /mnt/u\u3000x rw - 9p C:\\134 rw,aname=drvfs", ["/mnt/u\u3000x"]),
                            ("1 2 0:1 / /mnt/u\u2028x rw - 9p C:\\134 rw,aname=drvfs", ["/mnt/u\u2028x"]),
@@ -5496,7 +5506,8 @@ launch.claude_reads = claude_reads
 
     def test_a_drvfs_mount_holding_the_skills_stays_readable_only_for_the_auditor(self):
         """監査役（--audit）は bb-writ のスキル（launcher 自身の置き場の skills）を読むので、それを含むマウントを拒まない。
-        前提は test_a_drvfs_mount_holding_the_launcher_stays_readable_for_the_claude_writer_only と同じ（一時の置き場が launcher の置き場の外）。"""
+        前提は一時の置き場が launcher の置き場の外（skip_if_tmp_under_launcher）。"""
+        self.skip_if_tmp_under_launcher()
         info = self.mountinfo(ROOT)
         target = self.drvfs_target(False, Path(self.tmp.name).resolve() / "work", "t")
         for audit in (True, False):
@@ -5543,7 +5554,8 @@ launch.claude_reads = claude_reads
         self.assertIn(str(a), denied, "子に渡す場所を含まないマウント A が拒む一覧に無い")
 
     def test_a_drvfs_mount_holding_the_home_tools_stays_readable_for_the_claude_reader(self):
-        """ホームがマウント A の中に在り、読み取り専用の Claude Code の子に、ホームのドットのディレクトリを道具の置き場として戻す。"""
+        """読み取り専用の Claude Code の子に戻す道具の置き場を含むマウントは拒まない。ホームがマウント A の中に在り、ホームのドットの
+        ディレクトリを戻す場合と、PATH に在るホームの下の bin の親（ドットで始まらない置き場）がマウント C そのものの場合。"""
         t = Path(self.tmp.name).resolve()
         a, b = t / "win-a", t / "win-b"
         home = self.home = a / "home"
@@ -5556,6 +5568,17 @@ launch.claude_reads = claude_reads
         fs = json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]
         self.assertIn(str(home / ".tool"), fs["allowRead"], "ホームのドットのディレクトリが戻されていない（試験の前提）")
         self.assertNotIn(str(a), fs["denyRead"], "戻す道具の置き場を含むマウント A が拒む一覧に在る")
+        self.assertIn(str(b), fs["denyRead"], "子に渡す場所を含まないマウント B が拒む一覧に無い")
+        home = self.home = t / "home-path"  # ドットのディレクトリの無いホーム。道具の置き場は PATH からだけ戻る
+        c = home / "opt"
+        (c / "bin").mkdir(parents=True)
+        rc, rec = self.run_launch("claude", cwd=target, path=f"{self.bin}:{c / 'bin'}:/usr/bin:/bin",
+                                  env_extra={"BB_WRIT_MOUNTINFO": str(self.mountinfo(c, b, name="mountinfo-path"))})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        argv = json.loads(self.args_file.read_text())
+        fs = json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]
+        self.assertIn(str(c), fs["allowRead"], "PATH の bin の親が戻されていない（テストの前提）")
+        self.assertNotIn(str(c), fs["denyRead"], "PATH から戻す道具の置き場を含むマウント C が拒む一覧に在る")
         self.assertIn(str(b), fs["denyRead"], "子に渡す場所を含まないマウント B が拒む一覧に無い")
 
     def test_a_drvfs_mount_holding_the_cli_stays_readable_for_codex_and_grok(self):
@@ -5593,8 +5616,10 @@ launch.claude_reads = claude_reads
                         self.assertNotIn(str(m), text, f"書く子に、マウント {m.name} の道筋が渡っている")
 
     def test_a_drvfs_mount_holding_the_git_global_config_stays_readable(self):
-        """子の git が読む Git の全体の設定のファイル（GIT_CONFIG_GLOBAL と include.path の先。在るものだけ）を含むマウントは拒まない。
-        読み取り専用の Claude Code の子は、symlink を通る設定のファイルを戻さないので、その行き先のマウントは拒む。"""
+        """launcher が、一覧（git_config_files: GIT_CONFIG_GLOBAL と include.path の先。在るものだけ）に在る Git の全体の設定のファイルを
+        含むマウントを、拒む一覧に入れない。読み取り専用の Codex・Grok の子は環境から GIT_CONFIG_GLOBAL を落とす（READ_ONLY_ENV）ので、
+        その子の git がこのファイルを読むとは限らない（見るのは launcher が拒む一覧だけ）。読み取り専用の Claude Code の子は、claude_reads が
+        戻す設定のファイルだけを数え、symlink を通る設定のファイルは戻さないので、その行き先のマウントは拒む。"""
         self.home = self.home.resolve()
         t = Path(self.tmp.name).resolve()
         a, b = t / "win-a", t / "win-b"
@@ -5618,8 +5643,8 @@ launch.claude_reads = claude_reads
                     self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
                     denied = self.denied_by(host)
                     self.assertEqual(str(b) in denied, (host, extra) not in spared,
-                                     "この子に読ませる Git の全体の設定のファイルを含まないマウント B が拒む一覧に無い"
-                                     if (host, extra) not in spared else "この子に読ませる Git の全体の設定のファイルを含むマウント B が拒む一覧に在る")
+                                     "この子で数える Git の全体の設定のファイルを含まないマウント B が拒む一覧に無い"
+                                     if (host, extra) not in spared else "この子で数える、一覧に在る Git の全体の設定のファイルを含むマウント B が拒む一覧に在る")
                     self.assertIn(str(a), denied, "子に渡す場所を含まないマウント A が拒む一覧に無い")
 
     def test_git_config_files_only_spare_drvfs_mounts_not_credential_places(self):
@@ -5644,8 +5669,8 @@ launch.claude_reads = claude_reads
 
     def test_a_drvfs_mount_holding_the_launcher_stays_readable_for_the_claude_writer_only(self):
         """書く子の Bash は launcher 自身の置き場の scripts/work.py を実行する。読み取り専用の子（監査役でない）には渡さない。
-        前提: 一時の置き場が launcher の置き場（リポジトリ）の下に在ると、対象が launcher の置き場の中になり、読み取り専用の子でも
-        そのマウントを拒まないので、この試験は落ちる（TMPDIR をリポジトリの下に向けて確かめた）。"""
+        前提は一時の置き場が launcher の置き場の外（skip_if_tmp_under_launcher）。"""
+        self.skip_if_tmp_under_launcher()
         info = self.mountinfo(ROOT)
         _, wt = self.worktree("own")
         rc, rec = self.run_launch("claude", extra=["--write"], cwd=wt, env_extra={"BB_WRIT_MOUNTINFO": str(info)})

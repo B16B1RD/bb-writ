@@ -200,16 +200,20 @@ def drvfs_denies(needed: list[Path]) -> list[Path]:
     全体の設定のファイル（git_config_files）も数える。「含む」は、needed の場所を realpath で解いた道筋が、マウント先そのものか
     その下に在ること。在るマウント先だけを返す。drvfs は大文字小文字を区別せず、中の場所を 1 つずつ拒む形は綴りを変えた道筋で
     外れるので、マウントごと拒む。拒んだマウントの中に入るほかの拒否は、呼ぶ側がマウントに畳む（fold_into。Codex は、マウントと
-    その中の場所を別々に書くと起動しなかった）。対象の中に在る drvfs のマウントも拒む（対象の、その部分は読めない）。
+    その中の場所を別々に書くと起動しなかった）。needed を含まないマウントは、対象の中に在っても拒む一覧に入れる（実物の子が、その部分を
+    読めないかは確かめていない）。
     mountinfo のファイルが無い（macOS など）か drvfs の行が無ければ、空を返す（拒む場所は何も変わらない）。
-    守らない範囲: needed を含む drvfs のマウント（丸ごと読め、中の認証情報も読める。対象を Windows 側に置いたとき、Git の全体の設定が
-    Windows 側のファイルを指すとき）。Codex・Grok の書く子（掛けない）。WSL1（fstype が drvfs）と virtiofs の形。起動の後に mount した
-    ドライブ。drvfs でないマウント（別名のマウントなど）と、ホームの外のほかの場所。マウント先の親が大文字小文字を区別しない配置。
+    守らない範囲: needed を含む drvfs のマウント（そのマウントには、このマウントごとの拒否を掛けない。ほかの拒否は今までどおりで、
+    マウントの中の、ほかの拒否に入らない認証情報は読める。対象を Windows 側に置いたとき、Git の全体の設定が Windows 側のファイルを
+    指すとき）。Codex・Grok の書く子（掛けない）。WSL1（fstype が drvfs）と virtiofs の形。起動の後に mount したドライブ。
+    drvfs でないマウント（別名のマウントなど）と、ホームの外のほかの場所。マウント先の親が大文字小文字を区別しない配置。
     マウント先の道筋を通らない道（拒まないマウントの中の Windows のプログラムの起動など）。拒んだマウントの中の道具（PATH に在る
-    Windows 側のプログラムなど）は、子から使えない。bb-writ の設定・状態の置き場が drvfs の中に在る配置と、マウント先の道筋が UTF-8 で
-    ない配置は、確かめていない。git_config_files の一覧の限界: 一覧に在れば、git が実際に読まなくても（条件の合わない includeIf の先、
-    GIT_CONFIG_GLOBAL で外した ~/.gitconfig）そのマウントは拒まず、
-    一覧に無い設定のファイル（~/.gitconfig が在るときの ~/.config/git/config の include の先、対象の .git/config の include の先など）が
+    Windows 側のプログラムなど）は、子から使えない。Claude Code の書く子は、ホームの設定・dotfiles（~/.npmrc など。認証情報の
+    置き場の一覧に無いもの）が symlink で拒むマウントの中を指していると、それを読めない（行き先は needed に数えない。数えると、
+    認証情報の置き場を Windows 側へ symlink した機械で、そのマウントを拒めなくなる）。bb-writ の設定・状態の置き場が drvfs の
+    中に在る配置と、マウント先の道筋が UTF-8 でない配置は、確かめていない。git_config_files の一覧の限界: 一覧に在れば、git が
+    実際に読まなくても（条件の合わない includeIf の先、GIT_CONFIG_GLOBAL で外した ~/.gitconfig）そのマウントは拒まず、一覧に無い
+    設定のファイル（~/.gitconfig が在るときの ~/.config/git/config の include の先、対象の .git/config の include の先など）が
     拒むマウントの中なら、子の git は読めない。読み取り専用の Claude Code の子は、claude_reads が戻す設定のファイルだけを数える。"""
     # BB_WRIT_MOUNTINFO はテストだけが使う（テストを、動かす機械のマウントから切り離す）。呼ぶたびに読む
     try:
