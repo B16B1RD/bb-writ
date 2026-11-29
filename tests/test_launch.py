@@ -6887,7 +6887,8 @@ class TestWait(unittest.TestCase):
         # 上限は、3 つのスキル（delegate・conduct・playbook-verify）の、--wait・gh run watch の呼び方の句が、Bash の timeout に 180000 を渡すと言うことを見る。
         # 守らない範囲: 既定の値は --help が出す値で読むので、help に値を直書きして argparse の既定だけを変える書き換え、
         # 既定のときだけ長く待つ書き換えは見ない。「180 秒」と書く文（docstring・AGENTS.md の行・delegate）の値、Agent の子への
-        # 依頼文（conduct・explore）の 170 と 180000、Codex・Grok Build の 540、古い値を新しい値と並べて書き足す書き換えも見ない。
+        # 依頼文（conduct・explore）の 170 と 180000、explore の Agent の子の待ち方（conduct と同じ文かは
+        # test_explore_waits_for_its_agent_children_with_the_same_words_as_conduct が見る）、Codex・Grok Build の 540、古い値を新しい値と並べて書き足す書き換えも見ない。
         # 文の句の言い回しを変える書き換え（落ちる）と、値の後退は区別しない。
         limit = 180
         p = subprocess.run([sys.executable, "-B", str(LAUNCH), "--wait", "--help"], capture_output=True, text=True, timeout=60,
@@ -6910,6 +6911,31 @@ class TestWait(unittest.TestCase):
         for name, phrase in bash.items():
             self.assertTrue(phrase in skills[name],
                             f"skills/{name}/SKILL.md が Bash の timeout に {limit * 1000}（前景の上限 {limit} 秒）を渡すと「{phrase}」の形で言わない")
+
+    def test_explore_waits_for_its_agent_children_with_the_same_words_as_conduct(self):
+        # 探索の本体 explore も、入口の本体 conduct と同じく fork した子として動き、Agent の子を待つ間に返答を終えると、子の終わりの
+        # 知らせが呼んだセッションに届く。explore には Agent の子の待ち方が無かった（#103）。同じ文を 2 か所に持つので、conduct の
+        # 「`Agent` の子を待つ間は、返答を終えない」から最初の「待つループを自分で書かない。」までを切り出し、explore に同じ文字列が在ることを見る。
+        # 目印は両方に 1 回ずつ在り、範囲は --wait --file・Bash の timeout 180000・--wait の既定の「約 N 秒」（--help の値）・「返答を終えない」を含む。
+        # 守らない範囲: 範囲の外の文（Agent の子への依頼文、`<launch.py>` の置き場の文）の一致は見ない。値が正しいか（180 秒の上限の内か）は
+        # 上の test_the_default_wait_fits_in_the_foreground_limit_of_a_background_subagent が conduct の側で見る。読んだモデルがその待ち方で待つかは見ない。
+        start, end = "`Agent` の子を待つ間は、返答を終えない", "待つループを自分で書かない。"
+        p = subprocess.run([sys.executable, "-B", str(LAUNCH), "--wait", "--help"], capture_output=True, text=True, timeout=60,
+                           env={**os.environ, "COLUMNS": "300"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        default = re.findall(r"既定\s+(\d+)\s*秒", p.stdout)
+        self.assertEqual(len(default), 1, f"launch.py --wait --help から既定の秒を 1 つに読めない（読めた値: {default}）")
+        texts = {name: (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8") for name in ("conduct", "explore")}
+        for name, text in texts.items():
+            for mark in (start, end):
+                self.assertEqual(text.count(mark), 1, f"skills/{name}/SKILL.md に「{mark}」が 1 回でない（待ち方の範囲を切り出せない）")
+        conduct = texts["conduct"]
+        at = conduct.index(start)
+        self.assertLess(at, conduct.index(end), "skills/conduct/SKILL.md の待ち方の範囲の終わりの目印が、始まりより前にある")
+        shared = conduct[at:conduct.index(end) + len(end)]
+        for must in ("--wait --file", "`timeout` 180000", f"約 {default[0]} 秒", "返答を終えない"):
+            self.assertIn(must, shared, f"skills/conduct/SKILL.md の Agent の子の待ち方の範囲が「{must}」を含まない")
+        self.assertTrue(shared in texts["explore"], "skills/explore/SKILL.md の Agent の子の待ち方が、conduct の同じ範囲と一字一句同じでない:\n" + shared)
 
 if __name__ == "__main__":
     unittest.main()
