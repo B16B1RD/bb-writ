@@ -18,6 +18,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent)); import process_limit  
 
 WORK = Path(__file__).resolve().parents[1] / "scripts" / "work.py"
 
+# 来るはずのものを待つ上限（秒。#102）。wait_done は約 10 秒の上限で、macOS の CI で切れた。macOS で間に合った回の所要は測れていないので、
+# 3 倍の基にする実測が無く、切れた上限の 6 倍に置いた。手元で 30 倍ほど遅くした機械でも、待ちの最大は 10 秒未満だった。
+WAIT = 60
+
+
+def until(cond):
+    """cond() が真を返すまで、見るたびに 0.05 秒置いて見直し、その値を返す。WAIT 秒を過ぎたら None（落とすのは呼ぶ側）。来ればすぐ返るので、上限は通るテストの時間を延ばさない。"""
+    end = time.monotonic() + WAIT
+    while True:
+        got = cond()
+        if got:
+            return got
+        if time.monotonic() > end:
+            return None
+        time.sleep(0.05)
 
 
 def with_risk(t, args):
@@ -2650,10 +2665,7 @@ class TestOpRun(unittest.TestCase):
                 p = subprocess.Popen([sys.executable, str(WORK), "op", "run", "--dir", str(self.wt), "--token", tok, "--key", key,
                                       "--what", "x", "--from", str(self.repo), "--verified", self.head(), "--reviewed", self.head(), "--risk", "低:テストの外",
                                       *self.script(body)], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                for _ in range(200):
-                    if [o for o in self.pending() if o == key] and self.w("op", "pending", "--dir", str(self.wt))[1]["pending_ops"][0].get("running"):
-                        break
-                    time.sleep(0.05)
+                until(lambda: [o for o in self.pending() if o == key] and self.w("op", "pending", "--dir", str(self.wt))[1]["pending_ops"][0].get("running"))
                 p.send_signal(sig)
                 p.wait()
                 self.assertEqual([(o["key"], o.get("running")) for o in self.w("op", "pending", "--dir", str(self.wt))[1]["pending_ops"]],
@@ -2673,10 +2685,7 @@ class TestOpRun(unittest.TestCase):
                 self.assertEqual(self.op(tok, "local:note", *self.script("print(1)"))[0], 4)  # 監督役は作業場所に 1 つ
                 self.assertEqual(self.pending(), [key])  # 拒否した操作は記録しない
                 go.write_text("")
-                for _ in range(200):
-                    if not self.pending():
-                        break
-                    time.sleep(0.05)
+                until(lambda: not self.pending())
                 self.assertTrue(done.exists())
                 rec = [json.loads(x) for x in self.ops_file().decode().splitlines() if json.loads(x)["key"] == key][-1]
                 self.assertEqual(rec["state"], "done")
@@ -2712,26 +2721,25 @@ class TestOpRun(unittest.TestCase):
         return p
 
     def wait_running(self, key):
-        for _ in range(200):
-            if [o for o in self.w("op", "pending", "--dir", str(self.wt))[1]["pending_ops"] if o["key"] == key and o.get("running")]:
-                return
-            time.sleep(0.05)
-        self.fail(f"{key} が running にならない")
+        if not until(lambda: [o for o in self.w("op", "pending", "--dir", str(self.wt))[1]["pending_ops"] if o["key"] == key and o.get("running")]):
+            self.fail(f"{key} が running にならない")
 
     def wait_done(self, key):
-        for _ in range(200):
+        def last():
             recs = [json.loads(x) for x in self.ops_file().decode().splitlines() if json.loads(x)["key"] == key]
-            if recs and recs[-1]["state"] == "done":
-                return recs[-1]
-            time.sleep(0.05)
-        self.fail(f"{key} の done が書かれない")
+            return recs[-1] if recs else None
+        def done():
+            r = last()
+            return r if r and r["state"] == "done" else None
+        rec = until(done)
+        if not rec:  # 遅いだけか来ないのかの手がかりに、最後の state を出す
+            r = last()
+            self.fail(f"{key} の done が書かれない（{WAIT:g} 秒待った。記録の最後の state: {r['state'] if r else '無し'}）")
+        return rec
 
     def wait_file(self, f):
-        for _ in range(200):
-            if f.exists():
-                return
-            time.sleep(0.05)
-        self.fail(f"{f} ができない")
+        if not until(f.exists):
+            self.fail(f"{f} ができない")
 
     def supervisor_of(self, ready):
         """ready を書いたコマンドの親（監督役）の pid。"""
@@ -3038,13 +3046,11 @@ class TestOpRun(unittest.TestCase):
         p.kill()
         p.wait()
         go.write_text("")
-        for _ in range(200):
+
+        def stopped():
             pend = self.w("op", "pending", "--dir", str(self.wt))[1]["pending_ops"]
-            if pend and not pend[0].get("running"):
-                break
-            time.sleep(0.05)
-        else:
-            self.fail("監督役が終わらない")
+            return pend if pend and not pend[0].get("running") else None
+        pend = until(stopped) or self.fail("監督役が終わらない")
         self.assertIn("SECRET-EVIDENCE", Path(pend[0]["output"]).read_text())
 
     def test_unrecorded_output_is_kept_when_op_run_is_alive(self):
@@ -3113,10 +3119,7 @@ class TestOpRun(unittest.TestCase):
         p.kill()
         p.wait()
         self.wait_done("push:feat@2")
-        for _ in range(100):
-            if not self.outputs():
-                break
-            time.sleep(0.05)
+        until(lambda: not self.outputs())
         self.assertEqual(self.outputs(), [])  # op run が居なくても、記録できたなら監督役が消す
 
     def test_output_is_removed_before_it_is_shown(self):
@@ -3310,10 +3313,7 @@ class TestOpRun(unittest.TestCase):
         p.send_signal(signal.SIGSTOP)
         try:
             self.wait_done("push:feat@1")
-            for _ in range(100):
-                if not self.outputs():
-                    break
-                time.sleep(0.05)
+            until(lambda: not self.outputs())
             self.assertEqual(self.outputs(), [])
         finally:
             p.send_signal(signal.SIGCONT)
@@ -3768,10 +3768,7 @@ class TestOpRun(unittest.TestCase):
         p.wait()
         go.write_text("")
         self.assertIn("secret", self.wait_done("push:feat@1")["result"])  # 末尾は記録に残る
-        for _ in range(40):
-            if not self.outputs():
-                break
-            time.sleep(0.05)
+        until(lambda: not self.outputs())
         self.assertEqual(self.outputs(), [])
 
     def test_only_external_begin_and_the_running_done_are_refused_while_running(self):
@@ -3793,12 +3790,11 @@ class TestOpRun(unittest.TestCase):
         self.assertEqual(rc, 0, r)  # 終わった後は、同じ begin が通る（拒否は、動いている間だけ）
 
     def pid_gone(self, pid):
-        for _ in range(100):  # ゾンビ（親が刈り取っていない）も終わったとみなす
+        def gone():  # ゾンビ（親が刈り取っていない）も終わったとみなす
             st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-            if not st or st.startswith("Z"):
-                return
-            time.sleep(0.05)
-        self.fail(f"{pid} が終わらない")
+            return not st or st.startswith("Z")
+        if not until(gone):
+            self.fail(f"{pid} が終わらない")
 
     def test_a_process_the_command_leaves_behind_does_not_block_once_recorded(self):
         """コマンドが残したもの（git の credential daemon など）はロックを受け継ぐ。記録の後は次の操作を止めない（15 分待たされた）。"""
@@ -3830,10 +3826,7 @@ class TestOpRun(unittest.TestCase):
         self.assertIsNone(json.loads(p.stdout.read())["exit"])  # 結果を返さずに終わった。走ったかは分からない
         self.assertEqual(p.wait(), 1)  # 記録が begun のまま（終了コードが無い）なので 1（work.py の使い方の文）
         go.write_text("")
-        for _ in range(100):
-            if not self.w("op", "pending", "--dir", str(self.wt))[1]["pending_ops"][0].get("running"):
-                break
-            time.sleep(0.05)
+        until(lambda: not self.w("op", "pending", "--dir", str(self.wt))[1]["pending_ops"][0].get("running"))
         pend = self.w("op", "pending", "--dir", str(self.wt))[1]["pending_ops"]
         self.assertEqual([(o["key"], o.get("running")) for o in pend], [("push:feat@1", None)])  # 終われば、後任が外部の状態と照合する
         self.assertTrue(Path(pend[0]["output"]).is_file())  # 照合の材料として出力を残す
