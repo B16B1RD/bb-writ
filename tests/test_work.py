@@ -2615,7 +2615,7 @@ class TestOpRun(unittest.TestCase):
     def test_a_claim_on_a_live_lease_while_the_command_runs_does_not_offer_the_declaration(self):
         """op run のコマンドが動いている間に、期限内の担当へ --holder-stopped なしで claim すると、3 で、理由に op run の実行中を名指し、
         --holder-stopped を勧めない（how の鍵も、--holder-stopped の語も無い）。勧めどおりに宣言を付けて打ち直しても、op run の理由で
-        拒まれていた（#99）。"""
+        拒まれていた（#99）。語の有無で見るので、理由の文に --holder-stopped を否定の形で足す言い換えでも落ちる。"""
         tok = self.claim()
         body = ("import json, subprocess, sys; "
                 f"p = subprocess.run([sys.executable, {str(WORK)!r}, 'claim', '--dir', {str(self.wt)!r}, '--holder', 'B'], capture_output=True, text=True); "

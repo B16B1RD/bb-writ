@@ -2291,7 +2291,9 @@ class TestParallel(unittest.TestCase):
 
     def test_resume_without_a_declaration_while_an_op_run_runs_does_not_offer_one(self):
         """タスクの作業場所で op run が動いている間は、--take-over も --holder-stopped も無い task resume は、期限内の担当にも、期限が
-        切れて 24 時間以内の担当にも、op run の理由で 3 を返し、取れない宣言（--holder-stopped・--take-over）を勧めない（how が無い。#99）。"""
+        切れて 24 時間以内の担当にも、op run の理由で 3 を返し、取れない宣言（--holder-stopped・--take-over）を勧めない（how が無い。#99）。
+        --take-over を付けた task resume は打たない（claim_at の take_over が真で、claim と同じ枝を通る。その枝は tests/test_work.py の
+        test_a_claim_on_a_live_lease_while_the_command_runs_does_not_offer_the_declaration が見る）。"""
         a = self.start()
         pidfile = Path(self.tmp.name) / 'slow.pid'
         p = subprocess.Popen([sys.executable, '-B', str(WORK), 'op', 'run', '--dir', a['dir'], '--token', a['token'], '--key', 'local:slow',
