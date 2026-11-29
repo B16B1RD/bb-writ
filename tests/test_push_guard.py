@@ -672,6 +672,12 @@ class TestPushGuard(unittest.TestCase):
             self.assertEqual(self.hook_decision(linked_root, t, "c4"), "deny",
                              "入口の skills/bb-writ が symlink の置き場で、別の綴りで書いた行き先の指揮者の素の push が通った")
 
+    # same_entry と entry_child のテストが見ない後退（#52 の審査で注入し、どのテストも落ちなかった）:
+    # - 兄弟の道筋の段の数の条件（同じ長さ・4 以上）を緩める・外す（段の数が違う同じ実体の <親> を、テストの中で作れない）。
+    # - same_file の、権限が無いときの枝と ValueError の枝を外す。device を比べず inode だけで比べる。
+    # - 末尾の skills/bb-writ の比べを hook の置き場の側だけにする。同じ場所の文字列の比べ（base == entry）だけを外す。
+    # - entry_child: 親をたどるときの輪の見分け（seen）を外す（たどる数の上限で止まる）。先頭の行の文の比べを、文の途中でも当たる形にする。
+    # - 綴りのテスト 2 本は、綴りを区別する一時の置き場では飛ばすので、そこでは samefile の比べを外しても落ちない。
     def test_places_that_do_not_exist_are_compared_by_their_spelled_paths(self):
         """device と inode で比べられない（置き場が無い）ときは、文字列の比べの結果のまま。"""
         sys.path.insert(0, str(ROOT / "scripts")); import push_guard  # noqa: E402
