@@ -346,8 +346,11 @@ def folder_literals(folder):
 
 # 「…」で引かれるが補助コードの出す文でない語。箇所の表に載せない（下の test_each_place_that_prints_a_quoted_phrase_has_a_test_or_a_reason）
 NOT_PRINTED = {
-    "interrogate": "interrogate の description の「「interrogate」と頼まれたとき」は、スキルを起動する語。scripts の素の \"interrogate\" は、"
-                   "役割の鍵（launch.py の役割ごとのモデルの表と役割の名前）と記録の欄の名前（launch.py・work.py）",
+    "interrogate": "interrogate の description の「「interrogate」と頼まれたとき」は、利用者がスキルを起動する語で、補助コードの文を引いて"
+                   "いない。scripts でこの語を含むのは、素の \"interrogate\"（launch.py の役割の鍵と役割の名前、launch.py・work.py の記録の"
+                   "欄の名前）、引数の名前 --interrogate とそれを言う使い方・拒否の文、記録の欄を並べる文（host・cwd・…・interrogate・audit）、"
+                   "スキルの名前として言う案内・拒否の理由・監査役の約束の文（「interrogate の 5」「interrogate を通す」など）で、どれもこの引き方が"
+                   "指す文ではない",
 }
 
 # 「…」で引かれる句（key）を出す箇所が scripts に 2 つ以上在る key の、箇所ごとの表。箇所は「ファイル名 の 囲む関数」で、値は、その箇所の
@@ -427,7 +430,9 @@ class TestQuotedOutputs(unittest.TestCase):
         名前は「ファイル名 の 囲む関数」（関数の外は「の関数の外」）。行番号は使わない（行が動くたびに表が落ちないように）。表に在って
         実物に無い key・箇所（箇所が消えた、1 つに減った）も落とす。表のテストの名前が tests に無ければ落ちる。箇所の値が tuple でない（項目が 1 つの括弧のカンマを忘れた）とき、空・空白だけの
         項目と、識別子の形（前後の空白を除いて ASCII の英数字と _ だけ）なのに tests に定義されたテスト（def test_…）の名前と前後の
-        空白まで含めて一致しない項目も落とす（理由は日本語の文なので、識別子の形にならない）。関数の名前を変えた・リテラルを別の関数へ
+        空白まで含めて一致しない項目も落とす（理由は日本語の文なので、識別子の形にならない）。理由の文の中の test_ で始まる語
+        （前が ASCII の英数字・_ でない位置からの test_[A-Za-z0-9_]+）も、どれも定義されたテストの名前でなければ落とす（理由の中で実在する
+        テストに触れるのは通る）。テストの名前だけを・などで 2 つ以上並べた項目も落とす（項目は、リテラル 1 つにテストの名前 1 つか理由 1 つ）。関数の名前を変えた・リテラルを別の関数へ
         移しただけ（文を変えていない）でも、元の箇所の「無くなり」と新しい箇所の「表にこの箇所が無い」の組で落ちる。補助コードの出す文でない語は、
         表でなく NOT_PRINTED に理由とともに置く（その語が引かれなくなるか、箇所が 1 つ以下になれば落とす）。
         守らない範囲: 表のテストが、その箇所の文を本当に見ているかは確かめない（表を書くときに、その箇所の句だけを変えて落ちることを
@@ -484,6 +489,16 @@ class TestQuotedOutputs(unittest.TestCase):
                         problems.append(f"表の「{key}」の {place} が挙げるテスト「{item}」が、tests に定義されたテスト（def test_…）の"
                                         "名前のどれとも、前後の空白まで含めて一致しない。名前を変えたなら表を直し、消したなら、その箇所の文を"
                                         "見るテストを足すか、見るテストが無い理由を書く")
+                    else:
+                        names = re.findall(r"(?<![A-Za-z0-9_])test_[A-Za-z0-9_]+", item)
+                        for name in names:
+                            if name not in tests_defined:
+                                problems.append(f"表の「{key}」の {place} の項目「{item}」の中の {name} が、tests に定義されたテスト"
+                                                "（def test_…）の名前でない。名前を変えたなら表を直し、消したなら、その箇所の文を見るテストを"
+                                                "足すか、見るテストが無い理由を書く")
+                        if len(names) >= 2 and not re.search(r"\w", re.sub(r"(?<![A-Za-z0-9_])test_[A-Za-z0-9_]+", "", item)):
+                            problems.append(f"表の「{key}」の {place} の項目「{item}」は、テストの名前だけを並べている。項目は、リテラル 1 つに"
+                                            "テストの名前 1 つか理由 1 つ（名前を・などで並べず、見るテストが 2 つなら、どちらか 1 つを書く）")
         if problems:
             self.fail("scripts で「…」の句を出す箇所と、tests/test_distribution.py の表 QUOTED_PLACES が合わない:\n"
                       + "\n".join(f"- {p}" for p in problems)
