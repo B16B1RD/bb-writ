@@ -580,9 +580,9 @@ class TestPushGuard(unittest.TestCase):
     # プラグインの更新の後: cache に写したプラグインの置き場はバージョンごとに変わる（cache/<marketplace>/<plugin>/<バージョン>/）。hook は新しいバージョンの
     # 置き場から動き、前のバージョンの置き場で始まった指揮者の先頭の行は前のバージョンの置き場を指す。
     # 親の会話記録に印は置かず、子の会話記録だけで決まる場面にする
-    def cached_plugin(self, version) -> Path:
-        """<一時>/cache/m/bb-writ/<バージョン> に、push_guard.py の写しを置いたプラグインの置き場を作り、その道筋を返す。"""
-        place = Path(self.tmp.name) / "cache" / "m" / "bb-writ" / version
+    def cached_plugin(self, version, top="cache") -> Path:
+        """<一時>/<top>/m/bb-writ/<バージョン> に、push_guard.py の写しを置いたプラグインの置き場を作り、その道筋を返す。"""
+        place = Path(self.tmp.name) / top / "m" / "bb-writ" / version
         (place / "scripts").mkdir(parents=True, exist_ok=True)
         (place / "scripts" / "push_guard.py").write_text(GUARD.read_text(encoding="utf-8"), encoding="utf-8")
         return place
@@ -627,6 +627,47 @@ class TestPushGuard(unittest.TestCase):
                                 ("hook の置き場が symlink 越し", tmp / "link" / "m" / "bb-writ" / "0.29.1", "l2")):
             with self.subTest(name):
                 self.assertEqual(self.hook_decision(root, t, aid), "deny", "symlink 越しの前のバージョンの置き場の指揮者の素の push が通った")
+
+    # 綴りをそろえる置き場（大文字小文字を区別しない macOS の APFS の既定・WSL2 の drvfs、Unicode の正規化をそろえる APFS）では、同じ場所を
+    # 別の綴りで書いた道筋がある。realpath は綴りをそろえないので、在る場所は device と inode でも比べる。綴りをそろえない置き場では飛ばす
+    def skip_unless_spellings_meet(self, made, other, what):
+        probe = Path(self.tmp.name) / made
+        probe.mkdir()
+        meet = (Path(self.tmp.name) / other).exists()
+        probe.rmdir()
+        if not meet:
+            self.skipTest(f"一時の置き場が{what}を区別するので、別の綴りで同じ場所を書けない")
+
+    def check_respelled_conductors(self, top, respelled):
+        """hook の置き場を <一時>/<top>/m/bb-writ/0.29.1 に作り、<top> を respelled と綴った先頭の行の子の判定を見る。"""
+        tmp = Path(self.tmp.name)
+        hook_root = self.cached_plugin("0.29.1", top)
+        (hook_root / "skills" / "bb-writ").mkdir(parents=True)
+        (tmp / top / "m2" / "bb-writ").mkdir(parents=True)
+        other = tmp / respelled
+        self.assertNotEqual(os.path.realpath(other), os.path.realpath(tmp / top), "realpath が綴りをそろえ、別の綴りの場面にならない")
+        self.assertTrue((other / "m2" / "bb-writ").is_dir(), "別の綴りで置き場を開けない")
+        t = self.parent()
+        self.child("s1", "c1", entry_first_row(other / "m" / "bb-writ" / "0.29.1" / "skills" / "bb-writ"))
+        self.child("s1", "c2", entry_first_row(other / "m" / "bb-writ" / "0.29.0" / "skills" / "bb-writ"))
+        self.child("s1", "c3", entry_first_row(other / "m2" / "bb-writ" / "0.29.0" / "skills" / "bb-writ"))
+        with self.subTest("同じ置き場を別の綴りで書いた"):
+            self.assertEqual(self.hook_decision(hook_root, t, "c1"), "deny", "別の綴りで書いた同じ置き場の指揮者の素の push が通った")
+        with self.subTest("バージョンの兄弟の <親> を別の綴りで書いた（兄弟の置き場がもう無い）"):
+            self.assertEqual(self.hook_decision(hook_root, t, "c2"), "deny", "<親> を別の綴りで書いた前のバージョンの指揮者の素の push が通った")
+        (tmp / top / "m" / "bb-writ" / "0.29.0" / "skills" / "bb-writ").mkdir(parents=True)
+        with self.subTest("バージョンの兄弟の <親> を別の綴りで書いた（兄弟の置き場が在る）"):
+            self.assertEqual(self.hook_decision(hook_root, t, "c2"), "deny", "<親> を別の綴りで書いた前のバージョンの指揮者の素の push が通った")
+        with self.subTest("親が別の実体の置き場を別の綴りで書いた"):
+            self.assertIsNone(self.hook_decision(hook_root, t, "c3"), "入口のバージョンの兄弟でない置き場の子の push を止めた")
+
+    def test_the_hook_compares_places_written_in_another_letter_case_by_the_same_file(self):
+        self.skip_unless_spellings_meet("Aa", "aa", "大文字と小文字")
+        self.check_respelled_conductors("cache", "CACHE")
+
+    def test_the_hook_compares_places_written_in_another_unicode_normalization_by_the_same_file(self):
+        self.skip_unless_spellings_meet("\u00e9", "e\u0301", "Unicode の正規化の形（NFC と NFD）")
+        self.check_respelled_conductors("cach\u00e9", "cache\u0301")
 
     def test_the_hook_denies_a_conductor_when_the_entry_folder_itself_is_a_symlink(self):
         # 置き場の skills/bb-writ 自体が別の場所への symlink: 実体の道筋は skills/bb-writ で終わらないが、同じ場所の指揮者は止める
