@@ -5566,7 +5566,7 @@ launch.claude_reads = claude_reads
         self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
         argv = json.loads(self.args_file.read_text())
         fs = json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]
-        self.assertIn(str(home / ".tool"), fs["allowRead"], "ホームのドットのディレクトリが戻されていない（試験の前提）")
+        self.assertIn(str(home / ".tool"), fs["allowRead"], "ホームのドットのディレクトリが戻されていない（テストの前提）")
         self.assertNotIn(str(a), fs["denyRead"], "戻す道具の置き場を含むマウント A が拒む一覧に在る")
         self.assertIn(str(b), fs["denyRead"], "子に渡す場所を含まないマウント B が拒む一覧に無い")
         home = self.home = t / "home-path"  # ドットのディレクトリの無いホーム。道具の置き場は PATH からだけ戻る
