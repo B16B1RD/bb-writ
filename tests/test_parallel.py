@@ -370,6 +370,45 @@ class TestParallel(unittest.TestCase):
         self.assertEqual(self.integrate(a, main, head)['commit'], head)  # 記録を置けば、同じ担当で統合できる
         self.assertEqual(self.git(self.repo, 'rev-parse', 'main'), head)
 
+    def test_integrate_refuses_a_held_target_with_its_holder_expiry_and_a_way_on_that_works(self):
+        """統合先の checkout に期限内の担当があれば、integrate は 6 で拒み、統合先を動かさず、持ち主（holder）・期限までの秒
+        （expires_in_s）・進める手（how。claim の拒否と同じ鍵）を出す（#98。待てとだけ返り、誰をいつまで待つのか、止まったと
+        言われたら何をするのかが無かった）。how のとおり、統合先で --holder-stopped で取って release すると、同じ integrate が通る。"""
+        a = self.start()
+        head = self.change(a, 'a')
+        main = self.git(self.repo, 'rev-parse', 'main')
+        self.w('claim', '--dir', self.repo, '--holder', '前の指揮者')
+        got = self.integrate(a, main, head, code=6)
+        self.assertFalse(got['ok'])
+        self.assertTrue(got['reason'].startswith('統合先の checkout に生きた担当がいる。書き換えず待つ'), got)
+        self.assertEqual(got['holder'], '前の指揮者')
+        self.assertGreater(got['expires_in_s'], 0)
+        self.assertIn('--holder-stopped', got['how'])
+        self.assertIn('release', got['how'])
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'main'), main)
+        self.assertFalse((self.repo / 'a').exists())
+        took = self.w('claim', '--dir', self.repo, '--holder', 'Codex', '--holder-stopped', '利用者が、前の指揮者は止まったと言った')
+        self.w('release', '--dir', self.repo, '--token', took['token'])
+        self.assertEqual(self.integrate(a, main, head)['commit'], head)
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'main'), head)
+
+    def test_integrate_does_not_offer_to_take_a_target_the_launcher_holds_for_a_writer(self):
+        """統合先の担当が launcher の書く子の印（--writer）つきなら、--holder-stopped でも取れないので、integrate の拒否（6）は
+        取れと案内せず（how も、--holder-stopped の文字も無い）、取れない理由を出す。holder・expires_in_s は出す（#98）。"""
+        a = self.start()
+        head = self.change(a, 'a')
+        main = self.git(self.repo, 'rev-parse', 'main')
+        self.w('claim', '--dir', self.repo, '--holder', 'launcher x', '--writer')
+        got = self.integrate(a, main, head, code=6)
+        self.assertTrue(got['reason'].startswith('統合先の checkout に生きた担当がいる。書き換えず待つ'), got)
+        self.assertIn('launcher が書く子のために持つ担当', got['reason'])
+        self.assertIn('取れない', got['reason'])
+        self.assertEqual((got['holder'], got['expires_in_s'] > 0), ('launcher x', True), got)
+        self.assertNotIn('how', got)
+        self.assertNotIn('--holder-stopped', json.dumps(got, ensure_ascii=False))
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'main'), main)
+        self.w('claim', '--dir', self.repo, '--holder', 'Codex', '--holder-stopped', '利用者が、止まったと言った', code=3)  # 取れないのは本当
+
     def test_integrate_counts_only_an_audit_of_that_commit_that_said_deliver_yes(self):
         """数えるのは、統合する commit を対象に ok で返り、届けてよい（deliver: yes）と判定した監査役の記録だけ（push・pr の関門と同じ）。
         差し戻し（deliver: no）、deliver の無い記録、監査役でない読み取り専用の子、ほかの commit の監査、record.json と食い違う行では通らない。"""
