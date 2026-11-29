@@ -373,7 +373,8 @@ class TestParallel(unittest.TestCase):
     def test_integrate_refuses_a_held_target_with_its_holder_expiry_and_a_way_on_that_works(self):
         """統合先の checkout に期限内の担当があれば、integrate は 6 で拒み、統合先を動かさず、持ち主（holder）・期限までの秒
         （expires_in_s）・進める手（how。claim の拒否と同じ鍵）を出す（#98。待てとだけ返り、誰をいつまで待つのか、止まったと
-        言われたら何をするのかが無かった）。how のとおり、統合先で --holder-stopped で取って release すると、同じ integrate が通る。"""
+        言われたら何をするのかが無かった）。how のとおり、統合先で --holder-stopped で取って release すると、同じ integrate が通る。
+        how の限定の文（「…と言ったときだけ」「そうでなければ期限を待つ」）の文面と、expires_in_s の単位は見ない（正の数であることだけ）。"""
         a = self.start()
         head = self.change(a, 'a')
         main = self.git(self.repo, 'rev-parse', 'main')
@@ -383,7 +384,7 @@ class TestParallel(unittest.TestCase):
         self.assertTrue(got['reason'].startswith('統合先の checkout に生きた担当がいる。書き換えず待つ'), got)
         self.assertEqual(got['holder'], '前の指揮者')
         self.assertGreater(got['expires_in_s'], 0)
-        self.assertIn('--holder-stopped', got['how'])
+        self.assertIn(f'claim --dir {shlex.quote(str(self.repo.resolve()))} --holder-stopped', got['how'])
         self.assertIn('release', got['how'])
         self.assertEqual(self.git(self.repo, 'rev-parse', 'main'), main)
         self.assertFalse((self.repo / 'a').exists())
@@ -391,23 +392,6 @@ class TestParallel(unittest.TestCase):
         self.w('release', '--dir', self.repo, '--token', took['token'])
         self.assertEqual(self.integrate(a, main, head)['commit'], head)
         self.assertEqual(self.git(self.repo, 'rev-parse', 'main'), head)
-
-    def test_integrate_does_not_offer_to_take_a_target_the_launcher_holds_for_a_writer(self):
-        """統合先の担当が launcher の書く子の印（--writer）つきなら、--holder-stopped でも取れないので、integrate の拒否（6）は
-        取れと案内せず（how も、--holder-stopped の文字も無い）、取れない理由を出す。holder・expires_in_s は出す（#98）。"""
-        a = self.start()
-        head = self.change(a, 'a')
-        main = self.git(self.repo, 'rev-parse', 'main')
-        self.w('claim', '--dir', self.repo, '--holder', 'launcher x', '--writer')
-        got = self.integrate(a, main, head, code=6)
-        self.assertTrue(got['reason'].startswith('統合先の checkout に生きた担当がいる。書き換えず待つ'), got)
-        self.assertIn('launcher が書く子のために持つ担当', got['reason'])
-        self.assertIn('取れない', got['reason'])
-        self.assertEqual((got['holder'], got['expires_in_s'] > 0), ('launcher x', True), got)
-        self.assertNotIn('how', got)
-        self.assertNotIn('--holder-stopped', json.dumps(got, ensure_ascii=False))
-        self.assertEqual(self.git(self.repo, 'rev-parse', 'main'), main)
-        self.w('claim', '--dir', self.repo, '--holder', 'Codex', '--holder-stopped', '利用者が、止まったと言った', code=3)  # 取れないのは本当
 
     def test_integrate_counts_only_an_audit_of_that_commit_that_said_deliver_yes(self):
         """数えるのは、統合する commit を対象に ok で返り、届けてよい（deliver: yes）と判定した監査役の記録だけ（push・pr の関門と同じ）。
@@ -501,7 +485,9 @@ class TestParallel(unittest.TestCase):
         self.launch_audit(a)  # 同じ場所で、専用ログインが無いせいで起動できなかった監査役の記録を置けば通る
         self.assertEqual(self.integrate(a, base, head, audit=False)['commit'], head)
 
-    def test_integrate_waits_for_an_op_run_in_the_checkout(self):
+    def test_integrate_waits_for_an_op_run_in_the_checkout_without_offering_to_take_its_lease(self):
+        """統合先で op run が動いている間は、監督役が担当を延ばし続け、claim --holder-stopped でも取れない。integrate は、担当が生きたままでも
+        op run の理由で 6 を返し、担当を取れとは案内しない（how が無い。#98）。"""
         a = self.start()
         head = self.change(a, 'a')
         c = self.w('claim', '--dir', self.repo, '--holder', 'x')
@@ -525,14 +511,10 @@ class TestParallel(unittest.TestCase):
         while time.time() < deadline and not any(rr.glob('*.lock')) and not (rr / 'ops.jsonl').exists():
             time.sleep(0.05)
         time.sleep(0.5)
-        lease = json.loads((rr / 'lease.json').read_text())
-        lease['expires_at'] = 1
-        # 監督役は token が同じ担当の期限を 1 秒ごとに延ばす。延ばされて「生きた担当がいる」の拒否に変わらないように。
-        # 時機の競争を避ける行で、外してもまず落ちない（外したことを捕まえるテストは無い）
-        lease['token'] = 'x'
-        (rr / 'lease.json').write_text(json.dumps(lease))
+        self.assertEqual(self.w('status', '--dir', self.repo)['holder'], 'x')  # 担当は生きている
         got = self.integrate(a, self.git(self.repo, 'rev-parse', 'main'), head, code=6)
-        self.assertIn('op run', got['reason'])
+        self.assertIn('統合先の checkout で op run の外部操作がまだ動いている', got['reason'])
+        self.assertNotIn('how', got)
 
     def test_a_task_started_below_a_worktree_keeps_the_target(self):
         a = self.start()

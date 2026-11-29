@@ -44,8 +44,8 @@
                      not-run で execution が no の監査役の記録も数え、出力の not_run に残す（理由が空なら 2）。監査役を専用ログインが無いせいで
                      起動できなかった記録（launcher の no_login。push・pr には数えない）も数え、それで通したら出力の audit_unavailable に残す。
                      統合先の checkout に期限内の担当があれば、書き換えずに拒否し（6）、claim の拒否と同じく holder・expires_in_s と、
-                     進める手 how（統合先で claim --holder-stopped で取り、release してから呼び直す）を出す。launcher の書く子の印（--writer）の
-                     担当なら how は無く、reason に取れない理由を出す
+                     進める手 how（統合先で claim --holder-stopped で取り、release してから呼び直す）を出す（統合先で op run が動いていれば、
+                     担当より先に、その理由で拒否する）
   work.py task cleanup --dir <worktree> --token <t> --saved <別のブランチかタグ> → 変更が保存先に入っていれば片付け（squash・rebase の統合も可）。
                      項目を持つのに書き込めないディレクトリがあれば、消し始める前に、その道筋を出して拒否（6）。git worktree remove が
                      作業場所を消している途中で止まり、Git の登録だけを消したら、片付けの途中の記録に、登録が消えた残りだと書いて拒否し（6）、task resume で
@@ -143,6 +143,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import stat
@@ -1306,22 +1307,17 @@ def integrate(a):
         dest = Path(candidates[0]['worktree'])
         if dest.resolve() != repo.resolve():
             raise ValueError('ローカル統合先は元の checkout に限る。対象側の PR 経路などで統合する')
-        target_lease, now = read(rr / 'lease.json'), time.time()
-        if alive(target_lease, now):  # 進める手は claim_at の拒否にそろえる（取れない印の担当には、取れとは案内しない）
-            refused = {'ok': False, 'reason': '統合先の checkout に生きた担当がいる。書き換えず待つ', 'holder': target_lease.get('holder'),
-                       'expires_in_s': round(float(target_lease['expires_at']) - now)}
-            if target_lease.get('writer') is True:
-                refused['reason'] += ('。launcher が書く子のために持つ担当で、書く子は token を照らさずに書き続けるので、動いている間は、'
-                                      '持ち主は止まったという宣言でも取れない。launcher は子が終われば返す（launcher が KILL されて残ったら、'
-                                      '期限が切れるのを待つ）')
-            else:
-                refused['how'] = ('利用者が、統合先の持ち主は止まったと言ったとき（失敗の知らせの後に続きを頼まれたときを含む）だけ、'
-                                  f'統合先の checkout で claim --dir {repo} --holder-stopped <理由> で担当を取り、その token で release してから、'
-                                  '同じ integrate を呼び直す。そうでなければ期限を待つ')
-            return out(refused, 6)
-        held = run_holder(rr)
+        held = run_holder(rr)  # 担当より先に見る（op run の間は監督役が担当を延ばし続け、claim_at は宣言でも取らないので、取れとは案内しない）
         if held:
             raise ValueError(f'統合先の checkout で op run の外部操作がまだ動いている: {held}。終わるのを待つ')
+        target_lease, now = read(rr / 'lease.json'), time.time()
+        if alive(target_lease, now):  # 進める手は claim_at の拒否にそろえる
+            return out({'ok': False, 'reason': '統合先の checkout に生きた担当がいる。書き換えず待つ', 'holder': target_lease.get('holder'),
+                        'expires_in_s': round(float(target_lease['expires_at']) - now),
+                        'how': 'holder が自分（このセッションが統合先で取った担当）なら、その token で release してから呼び直す。'
+                        '利用者が、統合先の持ち主は止まったと言ったとき（失敗の知らせの後に続きを頼まれたときを含む）だけ、'
+                        f'統合先の checkout で claim --dir {shlex.quote(str(repo))} --holder-stopped <理由> で担当を取り、その token で release してから、'
+                        '同じ integrate を呼び直す。そうでなければ期限を待つ'}, 6)
         if git(a.dir, 'symbolic-ref', '--quiet', 'HEAD') != 'refs/heads/' + task['branch']:
             raise ValueError('タスクのブランチが変更されている')
         journal_file = rr / 'integration.json'
