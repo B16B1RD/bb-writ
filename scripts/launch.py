@@ -2062,17 +2062,19 @@ def launcher_error(out_dir: Path) -> str:
 
 def wait_main(argv: list[str]) -> int:
     """`launch.py --wait <out>... [--file <道筋>]...`: 背景で起こした launcher と、Agent の子に書かせる報告のファイルの終わりを、
-    どれか 1 つが終わるまで、最大 --seconds 秒（既定 540）待つ。launcher の out は record.json が JSON として読めたら（書き終えたら）、
+    どれか 1 つが終わるまで、最大 --seconds 秒（既定 170）待つ。launcher の out は record.json が JSON として読めたら（書き終えたら）、
     --file は在って空でなく、5 秒書き足されていなければ終わりと見る。どれかが終わればすぐ 1 行の JSON を出して終了コード 0
     （done は真。finished に終わったもの、pending に待っているもの。終わった launcher が 1 つ目にあれば、その status・problems・out も上に出す）。
     どれも終わらないまま上限に来たら、done が偽の 1 行を出して終了コード 3（まだ動いているか、記録を書けずに止まった。止まったかは launcher の pid で見る）。
-    待つ側（指揮者）が、確かめる間隔を自分で決めて短い待ちをくり返さないための手段（3 分ごとに確かめ、そのたびに会話の全部を読み直していた。
+    待つ側（指揮者）が、確かめる間隔を自分で決めて短い待ちのループを書かないための手段（確かめるたびに会話の全部を読み直す。
     1 つしか待てなかった 0.35.4 では、launcher の子と Agent の子を同時に待つ場面で、指揮者が自分のループに戻った）。
+    既定が 170 秒なのは、Claude Code の背景の subagent（対話のセッションの指揮者）の前景の Bash が、timeout に 180 秒より長い値を渡しても
+    180 秒で背景に回るため（止まらず、背景のタスクになる）。
     record.json は 1 回の書き込みで書くので、書きかけ（JSON として読めない）は、まだ終わっていないと見る。"""
     ap = argparse.ArgumentParser(prog="launch.py --wait")
     ap.add_argument("out", type=Path, nargs="*")
     ap.add_argument("--file", type=Path, action="append", default=[])
-    ap.add_argument("--seconds", type=float, default=540)
+    ap.add_argument("--seconds", type=float, default=170, help="待つ上限（既定 %(default)s 秒）")
     a = ap.parse_args(argv)
     if not a.out and not a.file:
         ap.error("待つ launcher の out か --file を 1 つ以上渡す")
