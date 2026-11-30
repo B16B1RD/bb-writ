@@ -110,7 +110,7 @@ FAKE_CODEX = textwrap.dedent(r'''
         os.rename(os.path.join(_build, "bb-writ"), os.path.join(_base, "bb-writ"))
         shutil.rmtree(_build); shutil.rmtree(_backup)
         sys.exit(1 if _how == "replace-fail" else 0)
-    open(os.environ["FAKE_ARGS"] + ".allenv", "w").write(json.dumps(sorted(k for k in os.environ if not k.startswith("FAKE_"))))
+    open(os.environ["FAKE_ARGS"] + ".allenv", "w").write(json.dumps({k: v for k, v in sorted(os.environ.items()) if not k.startswith("FAKE_")}))  # 受け取った環境（名前と値）
     open(os.environ["FAKE_ARGS"], "w").write(json.dumps(sys.argv[1:]))
     open(os.environ["FAKE_ARGS"] + ".calls", "a").write(json.dumps(sys.argv[1:]) + "\n")  # 起動ごとに 1 行
     resumed = "resume" in sys.argv[1:]
@@ -323,7 +323,7 @@ FAKE_CLAUDE = textwrap.dedent(r'''
             print(json.dumps({"type": "result", "is_error": True, "result": "Failed to authenticate. API Error: 401"})); sys.exit(1)
         print(json.dumps({"type": "result", "is_error": False, "result": "ok", "session_id": "p-1"}))
         sys.exit(0)
-    open(os.environ["FAKE_ARGS"] + ".allenv", "w").write(json.dumps(sorted(k for k in os.environ if not k.startswith("FAKE_"))))
+    open(os.environ["FAKE_ARGS"] + ".allenv", "w").write(json.dumps({k: v for k, v in sorted(os.environ.items()) if not k.startswith("FAKE_")}))  # 受け取った環境（名前と値）
     open(os.environ["FAKE_ARGS"], "w").write(json.dumps(sys.argv[1:]))
     open(os.environ["FAKE_ARGS"] + ".scrub", "w").write(os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", ""))
     open(os.environ["FAKE_ARGS"] + ".env", "w").write(json.dumps({k: v for k, v in sorted(os.environ.items()) if k.startswith(("CLAUDE", "ANTHROPIC_"))}))
@@ -580,7 +580,7 @@ FAKE_GROK = textwrap.dedent(r'''
     import json, os, sys
     _f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_env.json")  # 子の環境を絞る launcher でも、テストの設定を届ける
     os.environ.update({k: v for k, v in json.load(open(_f)).items() if k not in os.environ})
-    open(os.environ["FAKE_ARGS"] + ".allenv", "w").write(json.dumps(sorted(k for k in os.environ if not k.startswith("FAKE_"))))
+    open(os.environ["FAKE_ARGS"] + ".allenv", "w").write(json.dumps({k: v for k, v in sorted(os.environ.items()) if not k.startswith("FAKE_")}))  # 受け取った環境（名前と値）
     env = {k: v for k, v in os.environ.items() if k.startswith("GROK_") or k in ("XAI_API_KEY", "RUST_LOG")}
     open(os.environ["FAKE_ARGS"], "w").write(json.dumps(sys.argv[1:] + ["ENV=" + json.dumps(env, sort_keys=True)]))
     open(os.environ["FAKE_ARGS"] + ".calls", "a").write(json.dumps(sys.argv[1:]) + "\n")  # 起動ごとに 1 行
@@ -812,11 +812,13 @@ class TestLaunch(unittest.TestCase):
 
     def launch_env(self, mode="good", path=None, env_extra=None):
         """偽の CLI・テストのホームと設定で launcher を起こす環境。偽の子に渡す FAKE_* は fake_env.json にも書く（子の環境を絞る launcher でも届く）。
+        env_extra の値が None の名前は落とす（setUp が入れた GIT_CONFIG_GLOBAL を、付け替えていない起動のために外すなど）。
         テストごとに組んでいたころ、写し損ねて HOME と fake_env.json が抜け、launcher が実物のホームを走査し、偽の子が落ちたまま通ったテストがあった。"""
         # 起こした launcher が実物のホームと設定を見ないことを確かめるテストは無い（HOME を付け替えずに組んだテストが、基点の版で通っていた）
         env = {**os.environ, "HOME": str(self.home), "PATH": path if path is not None else f"{self.bin}:/usr/bin:/bin", "BB_WRIT_CONFIG_DIR": str(self.cfg),
                "BB_WRIT_STATE_DIR": str(self.state), "FAKE_MODE": mode, "FAKE_ARGS": str(self.args_file),
                "FAKE_TEXT": GOOD.encode().decode("unicode_escape"), **(env_extra or {})}
+        env = {k: v for k, v in env.items() if v is not None}  # env_extra の値が None の名前は、launcher の環境から落とす
         (self.bin / "fake_env.json").write_text(json.dumps({k: v for k, v in env.items() if k.startswith("FAKE_")}))
         return env
 
@@ -6893,6 +6895,102 @@ launch.claude_reads = claude_reads
                 denied = self.denied_by(host)
                 self.assertIn(str(ssh), denied, "Git の設定の include の先を含む ~/.ssh が、丸ごと拒む一覧に無い")
                 self.assertEqual([d for d in denied if d.startswith(f"{ssh}/")], [], "~/.ssh を、中を 1 つずつ拒む形に割っている")
+
+    def git_global_home(self):
+        """(ホーム, 付け替えた全体の設定)。ホームの下のドットでない置き場 conf/global を GIT_CONFIG_GLOBAL で付け替える先にし、在る
+        ~/.gitconfig と、それぞれに違う値の probe.mark を置く。ホームは実の道筋（一時の置き場が symlink の下でも）。"""
+        home = self.home = self.home.resolve()
+        conf = home / "conf" / "global"
+        conf.parent.mkdir()
+        conf.write_text("[probe]\n\tmark = relocated\n")
+        (home / ".gitconfig").write_text("[probe]\n\tmark = home\n")
+        return home, conf
+
+    def child_env(self):
+        """直前に起こした偽の子が受け取った環境（名前と値）。"""
+        return json.loads(Path(str(self.args_file) + ".allenv").read_text())
+
+    def child_git_mark(self, real_git, env):
+        """子に渡った環境 env のまま、実物の git（real_git。PATH を変える前に引いた絶対パス）で引いた probe.mark の、全部の値と出どころ。"""
+        p = subprocess.run([real_git, "config", "--show-origin", "--get-all", "probe.mark"], env=env, cwd=self.cwd, capture_output=True, text=True)
+        return p.stdout.splitlines()
+
+    def test_a_relocated_git_global_config_is_what_the_read_only_claude_child_reads_and_its_git_uses(self):
+        """GIT_CONFIG_GLOBAL を、ホームの下のドットでない置き場の在るファイルに付け替えた起動（#107）。読み取り専用の Claude Code の子は、
+        環境に同じ値を受け取り、そのファイルを読め、在る ~/.gitconfig は読めない。その環境のまま実物の git で設定を引くと、付け替えた
+        ファイルの値だけが返り、~/.gitconfig の値は返らない（子の git が使う設定と、子に読ませる設定のファイルがそろう）。"""
+        real_git = shutil.which("git")
+        home, conf = self.git_global_home()
+        rc, rec = self.run_launch("claude", env_extra={"GIT_CONFIG_GLOBAL": str(conf)})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        env, fs = self.child_env(), self.claude_fs()
+        self.assertEqual(env.get("GIT_CONFIG_GLOBAL"), str(conf), "読み取り専用の Claude Code の子に、親の GIT_CONFIG_GLOBAL が同じ値で渡っていない")
+        self.assertTrue(claude_readable(conf, fs), "付け替えた Git の全体の設定のファイルを、子が読めない")
+        self.assertFalse(claude_readable(home / ".gitconfig", fs), "子の git が使わない ~/.gitconfig を、子が読める")
+        self.assertEqual(self.child_git_mark(real_git, env), [f"file:{conf}\trelocated"],
+                         "子に渡った環境の git が、付け替えたファイルの値だけを返さない（~/.gitconfig の値が返るか、値が無い）")
+
+    def test_read_only_codex_and_grok_children_get_the_relocated_git_global_config_and_not_the_home_one(self):
+        """GIT_CONFIG_GLOBAL を付け替えた起動で、読み取り専用の Codex・Grok の子は、環境に同じ値を受け取り、付け替えたファイルは拒む一覧に
+        無く（それを含む場所も）、在る ~/.gitconfig は、ホーム直下のドットのファイルとして拒む一覧に在る（子の git は使わない）。"""
+        home, conf = self.git_global_home()
+        for host in ("codex", "grok"):
+            with self.subTest(host=host):
+                rc, rec = self.run_launch(host, cwd=self.grok_target() if host == "grok" else None, env_extra={"GIT_CONFIG_GLOBAL": str(conf)})
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                self.assertEqual(self.child_env().get("GIT_CONFIG_GLOBAL"), str(conf), f"読み取り専用の {host} の子に、親の GIT_CONFIG_GLOBAL が同じ値で渡っていない")
+                denied = self.denied_by(host)
+                self.assertFalse([d for d in denied if d == str(conf) or str(conf).startswith(d.rstrip("/") + "/")],
+                                 f"付け替えた Git の全体の設定のファイルか、それを含む場所が、{host} の子の拒む一覧に在る")
+                self.assertIn(str(home / ".gitconfig"), denied, f"子の git が使わない ~/.gitconfig が、{host} の子の拒む一覧に無い")
+
+    def test_without_a_relocated_git_global_config_the_home_one_is_read_as_before(self):
+        """環境に GIT_CONFIG_GLOBAL が無い起動では、今までどおり ~/.gitconfig を Git の全体の設定として読ませ、子の環境にも
+        GIT_CONFIG_GLOBAL は無い。読み取り専用の Claude Code の子はそれを読め、その環境の実物の git は ~/.gitconfig の値を返す。
+        読み取り専用の Codex・Grok の子は ~/.gitconfig を拒まない。"""
+        real_git = shutil.which("git")
+        home, conf = self.git_global_home()
+        unset = {"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": str(home / ".config")}  # launcher の git も、偽のホームの全体の設定だけを読む
+        for host in ("claude", "codex", "grok"):
+            with self.subTest(host=host):
+                rc, rec = self.run_launch(host, cwd=self.grok_target() if host == "grok" else None, env_extra=unset)
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                env = self.child_env()
+                self.assertNotIn("GIT_CONFIG_GLOBAL", env, f"付け替えていない起動で、{host} の子の環境に GIT_CONFIG_GLOBAL が在る")
+                if host == "claude":
+                    self.assertTrue(claude_readable(home / ".gitconfig", self.claude_fs()), "付け替えていない起動で、子が ~/.gitconfig を読めない")
+                    self.assertEqual(self.child_git_mark(real_git, env), [f"file:{home / '.gitconfig'}\thome"],
+                                     "付け替えていない起動の子の環境の git が、~/.gitconfig の値を返さない")
+                else:
+                    self.assertNotIn(str(home / ".gitconfig"), self.denied_by(host), f"付け替えていない起動で、~/.gitconfig が {host} の子の拒む一覧に在る")
+
+    def test_git_global_config_values_git_does_not_resolve_like_a_path_count_no_file(self):
+        """GIT_CONFIG_GLOBAL が空・/dev/null・相対の道筋・~ で始まる値の起動。git はこれらで ~/.gitconfig を読まず、~ を展開せず、相対の値は
+        git のプロセスの作業ディレクトリから解く（launcher と子で違う）ので、launcher は ~/.gitconfig も、値を launcher の作業ディレクトリや
+        ホームから解いた先（ここでは ~/conf/global）も、Git の設定として数えない。読み取り専用の Claude Code の子はどちらも読めず、
+        読み取り専用の Codex の子は ~/.gitconfig を拒む。値は子にそのまま渡る。"""
+        home, conf = self.git_global_home()
+        for value in ("", os.devnull, "conf/global", "~/conf/global"):
+            for host in ("claude", "codex"):
+                with self.subTest(value=value, host=host):
+                    # launcher をホームで起こす（相対の値 conf/global が、launcher の作業ディレクトリから在るファイルに解ける形）
+                    rc, rec = self.run_launch(host, env_extra={"GIT_CONFIG_GLOBAL": value}, proc_cwd=home)
+                    self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                    self.assertEqual(self.child_env().get("GIT_CONFIG_GLOBAL"), value, f"{host} の子に、親の GIT_CONFIG_GLOBAL がそのまま渡っていない")
+                    if host == "claude":
+                        fs = self.claude_fs()
+                        self.assertFalse(claude_readable(home / ".gitconfig", fs), "git が読まない ~/.gitconfig を、子が読める")
+                        self.assertFalse(claude_readable(conf, fs), "値を launcher の側で解いた先を、Git の設定として子に読ませている")
+                    else:
+                        self.assertIn(str(home / ".gitconfig"), self.denied_by(host), "git が読まない ~/.gitconfig が、Codex の子の拒む一覧に無い")
+
+    def test_the_claude_writer_gets_the_relocated_git_global_config_in_its_env(self):
+        """Claude Code の書く子は、親の環境（CLAUDE*・ANTHROPIC_* のほか）を受け取るので、付け替えた GIT_CONFIG_GLOBAL も同じ値で受け取る
+        （子の git が使う設定と、launcher が数える設定がそろう）。"""
+        home, conf = self.git_global_home()
+        rc, rec = self.run_launch("claude", extra=["--write"], env_extra={"GIT_CONFIG_GLOBAL": str(conf)})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        self.assertEqual(self.child_env().get("GIT_CONFIG_GLOBAL"), str(conf), "Claude Code の書く子に、親の GIT_CONFIG_GLOBAL が同じ値で渡っていない")
 
     def test_a_drvfs_mount_at_the_launchers_place_is_spared_for_the_claude_writer_only(self):
         """マウント先が launcher 自身の置き場そのもの。書く子は、読ませる場所（scripts/work.py を実行する launcher の置き場）がマウントの根
