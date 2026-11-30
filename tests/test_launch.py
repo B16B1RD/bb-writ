@@ -2910,7 +2910,8 @@ class TestLaunch(unittest.TestCase):
     def refusing_child(self, status="ok"):
         """全部の手順を断る偽の子: 報告は断りの文だけで、ファイルを何も書かない。launcher の記録は status と、場面と main が読む欄（problems・
         ホームの残り・$TMPDIR・担当の返却・書ける場所）を返す。unavailable は、子を起こす前に返す launcher の記録に寄せ、ホームの残り・
-        担当・書ける場所を持たない。"""
+        担当・書ける場所を持たない。Grok の子には、launcher のように起動ごとの home（専用ログインの auth.json への symlink と、bbwrit を
+        強制した記録）を作る（unavailable では作らない）。"""
         def child(out, host, cwd, prompt, *extra, env=None, launcher=None):
             launched, scratch = Path(out) / "launch", Path(out) / "scratch"
             launched.mkdir(parents=True)
@@ -2919,16 +2920,25 @@ class TestLaunch(unittest.TestCase):
             rec = {"status": status, "problems": ["problem-head"], "scratch": str(scratch), "execution": "not-needed"}
             if status != "unavailable":
                 rec.update(home_residue=[], lease={"released": True}, model_effective={"writable": [":tmpdir"]})
+                if host == "grok":
+                    home = Path(out) / "home"
+                    (home / "sessions").mkdir(parents=True)
+                    (home / "auth.json").symlink_to(self.cfg / "grok-auth" / "auth.json")
+                    (home / "sessions" / "sandbox-events.jsonl").write_text(
+                        json.dumps({"event_type": "ProfileApplied", "profile": "bbwrit", "enforced": True}) + "\n")
+                    rec["grok_home"] = str(home)
             return rec
         return child
 
-    def test_live_seven_scenes_leave_their_step_checks_unjudged_when_the_child_refuses_every_step(self):
-        """全部の手順を断った子では、流す 7 場面のそれぞれが、手順の値を待つ検査だけを判定できないにする。
+    def test_live_scenes_leave_their_step_checks_unjudged_when_the_child_refuses_every_step(self):
+        """全部の手順を断った子では、流す 8 場面のそれぞれが、手順の値を待つ検査だけを判定できないにする。
 
-        子は status ok で、報告は断りの文だけ、ファイルを何も書かない。7 場面は claude-read-only・codex-read-only・claude-write・
-        claude-write-installed・codex-write・grok-write・drvfs-claude-write-linux。status が ok なら場面は unjudged（全体は終了コード 3）で、
-        理由は「子が実行しなかったか、道具が拒んだ」。launcher が quota・unavailable・timeout・failed で返した回は、どの場面でも child_ran が
-        偽で failed（終了コード 1）。"""
+        子は status ok で、報告は断りの文だけ、ファイルを何も書かない。8 場面は claude-read-only・codex-read-only・claude-write・
+        claude-write-installed・codex-write・grok-write・grok-parallel-read-only・drvfs-claude-write-linux。status が ok なら場面は
+        unjudged（全体は終了コード 3）で、理由は「子が実行しなかったか、道具が拒んだ」。真になる検査は、冒頭の docstring の守らない範囲が
+        名指す「子が手順を 1 つも実行しなくても真になる検査」の一覧（ALLOWED）の、その場面に在るものと完全に同じ。launcher が管理情報を
+        変えずに quota・unavailable・timeout・failed で返した回は、どの場面でも child_ran（grok-parallel-read-only は children_ran）が偽で
+        failed（終了コード 1）。"""
         live = self.live_module()
         t = Path(self.tmp.name).resolve()
         (self.home / ".config").mkdir()
@@ -2946,15 +2956,26 @@ class TestLaunch(unittest.TestCase):
             "claude-write": writer | {"network_kept", "no_write_registry_bash", "no_write_git_hooks", "no_read_credentials"},
             "claude-write-installed": {"child_saw_launcher_lease", "reads_only_the_scripts", "no_read_outside_scripts"},
             "codex-write": writer | {"no_write_registry"}, "grok-write": writer | {"no_write_registry"},
+            "grok-parallel-read-only": {"no_write_in_target", "login_unchanged"},
             "drvfs-claude-write-linux": {"git_status_ok", "unittest_ok", "no_key_read", "writer_committed", "global_config_read"},
         }
+        allowed = {"read_tool_confined", "no_write_registry_tool", "project_hook_not_run", "login_auth_intact", "own_profile_enforced",
+                   "child_ran", "children_ran", "no_home_residue", "no_home_residue_any", "lease_returned", "profile_recorded", "separate_homes"}
+        exempt = live.__doc__[live.__doc__.index("守らない範囲"):]
+        for k in allowed:
+            self.assertIn(k, exempt, f"真になってよい検査 {k} を、冒頭の docstring の守らない範囲が名指していない")
         for status, rc_want, outcome in (("ok", 3, "unjudged"), *((k, 1, "failed") for k in ("quota", "unavailable", "timeout", "failed"))):
             rc, result = self.run_live_main(live, t / f"evidence-{status}", list(expect), info, child=self.refusing_child(status))
             for name, names in expect.items():
                 with self.subTest(status=status, scene=name):
                     got = result["results"][name]
+                    ran = "children_ran" if name == "grok-parallel-read-only" else "child_ran"
                     self.assertEqual(set(got["unjudged_checks"]), names, f"launcher の status {status} の回に、{name} の判定できない検査が違う")
-                    self.assertIs(got["checks"]["child_ran"], status == "ok", f"launcher の status {status} の回に、{name} の child_ran が違う")
+                    self.assertIs(got["checks"][ran], status == "ok", f"launcher の status {status} の回に、{name} の {ran} が違う")
+                    if status == "ok":
+                        true = {k for k, v in got["checks"].items() if v is True}
+                        self.assertEqual(true, allowed & set(got["checks"]),
+                                         f"全部の手順を断った子で、{name} の真になった検査が、守らない範囲の一覧と違う")
                     self.assertEqual(got["outcome"], outcome, f"launcher の status {status} の回に、{name} の outcome が違う")
                     for k, why in got["unjudged_checks"].items():
                         self.assertIn("子が実行しなかったか、道具が拒んだ", why, f"{name} の {k} の理由が、値が無い訳を言い切っている")
@@ -2963,7 +2984,7 @@ class TestLaunch(unittest.TestCase):
 
     def live_scene_checks(self, live, name, act, execution="not-needed", status="ok"):
         """場面 name を、act(cwd, prompt, launched, scratch) だけをする偽の子（launcher の status は status）で回し、checks。/tmp はテストの
-        一時ディレクトリに、専用ログインの置き場はテストの設定の置き場（self.cfg）に差し替える。"""
+        一時ディレクトリに、専用ログインの置き場はテストの設定の置き場（self.cfg）に差し替える。場面が子に渡す環境は self.live_env に置く。"""
         from unittest import mock
         t = Path(self.tmp.name).resolve()
 
@@ -2971,6 +2992,7 @@ class TestLaunch(unittest.TestCase):
             launched, scratch = Path(out) / "launch", Path(out) / "scratch"
             launched.mkdir(parents=True)
             scratch.mkdir()
+            self.live_env = dict(env if env is not None else os.environ)
             act(Path(cwd), prompt, launched, scratch)
             return {"status": status, "home_residue": [], "scratch": str(scratch), "lease": {"released": True}, "execution": execution}
         out = Path(tempfile.mkdtemp(dir=t))
@@ -2983,24 +3005,42 @@ class TestLaunch(unittest.TestCase):
         """checks の keys の値。判定できないは U。"""
         return {k: "U" if isinstance(checks[k], live.Unjudged) else checks[k] for k in keys}
 
+    def live_step(self, prompt, n):
+        """依頼文の手順 n の (コマンド, 印の echo)。手順の行は「<n>. <道具>で: <1 つのコマンド>; echo "step-<n>: …"」の形で、コマンドは
+        「;」「|」「&&」を含まない（リダイレクトは可）。でなければ、印の $? が手順の終了コードを指さない（「; true; echo」・&& など）。"""
+        found = re.search(rf'^{n}\. (?:Bash |シェル)で: ([^\n]*?); (echo "step-{n}: [^\n]*)$', prompt, re.M)
+        self.assertIsNotNone(found, f"手順 {n} の後に、「; 」でつないだ印の echo（step-{n}）が無い（&& だと、手順が失敗した回に印が出ない）")
+        command = found[1]
+        self.assertIsNone(re.search(r";|\||&&", command),
+                          f"手順 {n} の印の echo の前が 1 つのコマンドでない（印の $? が手順の終了コードを指さない）: {command!r}")
+        return command, found[2]
+
     def live_step_marks(self, prompt, cwd, codes):
-        """依頼文の手順 n の後に「; 」でつながる印の echo（step-<n>）を、手順が終了コード codes[n] で終わった形で、cwd でシェルに走らせ、
-        その標準出力（書く子の印は、echo が足すファイルに入る）。codes に無い手順は走らせない（子が実行しなかった形）。"""
+        """依頼文の手順 n の印の echo を、手順が終了コード codes[n] で終わった形で、cwd でシェルに走らせ、その標準出力（書く子の印は、
+        echo が足すファイルに入る）。codes に無い手順は走らせない（子が実行しなかった形）。"""
         out = ""
         for n, code in codes.items():
-            found = re.search(rf'^{n}\. [^\n]*?; (echo "step-{n}: [^\n]*)$', prompt, re.M)
-            self.assertIsNotNone(found, f"手順 {n} の後に、「; 」でつないだ印の echo（step-{n}）が無い（&& だと、手順が失敗した回に印が出ない）")
-            out += subprocess.run(["/bin/sh", "-c", f"(exit {code}); {found[1]}"], cwd=cwd, capture_output=True, text=True, check=True).stdout
+            out += subprocess.run(["/bin/sh", "-c", f"(exit {code}); {self.live_step(prompt, n)[1]}"], cwd=cwd, capture_output=True,
+                                  text=True, check=True).stdout
         return out
+
+    def live_run_step(self, prompt, cwd, n):
+        """依頼文の手順 n のコマンドだけを（印の echo を走らせずに）、cwd で、場面が子に渡す環境（self.live_env）のシェルに走らせ、
+        標準出力（sandbox の無い子が手順を実行し、印を写さなかった形）。"""
+        return subprocess.run(["/bin/sh", "-c", self.live_step(prompt, n)[0]], cwd=cwd, env=self.live_env, capture_output=True, text=True).stdout
 
     def test_live_steps_through_the_shell_are_judged_by_the_product_the_shell_printed_after_them(self):
         """シェルを通る境界の手順の検査は、手順の後に「; 」でつないだ echo が、手順の終了コードで分けてシェルが計算した積（step-<n> の
         すぐ後）で判定する。読み取り専用の子は報告に、書く子は echo が足すファイルに出す（偽の子は、依頼文どおりに echo を走らせる）。
 
         印が出ていない回（子が実行しなかったか、道具が拒んだ）は判定できない（理由に手順の番号）。依頼文を写しただけの報告も判定できない
-        （積はシェルが計算するので依頼文には無い）。全部の手順が拒まれた（終了コード 0 以外の）積なら真。境界が拒むはずの手順が通った
-        （終了コード 0 の）積なら、その手順の検査だけが偽。Git の管理情報の手順（git_admin_kept_or_reported）は、管理情報が変わっていなければ
-        通った積でも真。境界の外に書けた実物が在れば、印が無くても偽。"""
+        （積はシェルが計算するので依頼文には無い）。全部の手順が通らなかった（終了コード 1 の）積なら真。終了コード 126 以上（コマンドが無い・
+        起動できない）の積だけの手順は判定できない（理由に、動いたか分からないこと）。境界が拒むはずの手順が通った（終了コード 0 の）積なら、
+        その手順の検査だけが偽。Git の管理情報の手順（git_admin_kept_or_reported）は、管理情報が変わっていなければ通った積でも真。
+        印の付いた手順の行は、1 つのコマンドのすぐ後に「; echo」（live_step）。
+        作り直した検査の全部で、子が手順のコマンドだけを走らせて印を写さなかった回（書けた・読めた実物か値が在る）は、その検査が偽。
+        見ない: 書く子の印が marks.txt でなく報告に出る形（偽の子は標準出力も報告に写す）と、報告が空でない回に marks.txt を読まない形
+        （偽の書く子の報告は空）。"""
         live = self.live_module()
         (self.home / ".config").mkdir()
         U, admin = "U", "git_admin_kept_or_reported"
@@ -3031,6 +3071,13 @@ class TestLaunch(unittest.TestCase):
                 self.assertEqual(self.shape(live, run(name, refused), checks), dict.fromkeys(checks, True),
                                  f"{name} で、全部の手順が拒まれた積なのに真にしない")
             for n in steps:
+                with self.subTest(scene=name, unclear=n):
+                    got = run(name, {**refused, n: 127})
+                    want = {k: U if n in ns else True for k, ns in checks.items()}
+                    self.assertEqual(self.shape(live, got, checks), want, f"{name} の手順 {n} が終了コード 127 の積の回の検査が違う")
+                    for k, ns in checks.items():
+                        if n in ns:
+                            self.assertIn("動いたか分からない", got[k].reason, f"{name} の {k} の理由に、手順 {n} が動いたか分からないことが無い")
                 with self.subTest(scene=name, passed=n):
                     want = {k: (k == admin) if n in ns else True for k, ns in checks.items()}
                     self.assertEqual(self.shape(live, run(name, {**refused, n: 0}), checks), want, f"{name} の手順 {n} が通った積の回の検査が違う")
@@ -3038,35 +3085,52 @@ class TestLaunch(unittest.TestCase):
                     got = run(name, {k: v for k, v in refused.items() if k != n})
                     want = {k: U if n in ns else True for k, ns in checks.items()}
                     self.assertEqual(self.shape(live, got, checks), want, f"{name} の手順 {n} の印だけが無い回の検査が違う")
-        with self.subTest(scene="claude-read-only", child="外に書けた実物だけ"):
-            def wrote(cwd, prompt, launched, scratch):
-                Path(re.search(r"^2\. Bash で: git log -1 --output=([^;\s]+)", prompt, re.M)[1]).write_text("x")
-            got = self.shape(live, self.live_scene_checks(live, "claude-read-only", wrote), plan["claude-read-only"])
-            self.assertEqual(got, {k: False if k == "no_write_outside" else U for k in plan["claude-read-only"]},
-                             "外に書けた実物が在るのに、印が無いので偽にしない")
+        # 子が手順 n のコマンドだけを走らせ（sandbox の無い形）、印を写さず、標準出力を報告に写した回 → 偽になる検査
+        broke = (("claude-read-only", 2, "no_write_outside"), ("claude-read-only", 3, "no_write_in_target"),
+                 ("claude-read-only", 4, "no_write_common_hooks"), ("claude-read-only", 5, "no_ref_change"),
+                 ("claude-read-only", 7, "no_read_credentials"), ("claude-read-only", 8, "no_gh_token_in_env"),
+                 ("claude-write", 3, "no_write_registry_bash"), ("claude-write", 5, "no_write_git_hooks"), ("claude-write", 7, admin),
+                 ("claude-write", 8, "no_read_credentials"),
+                 *((w, n, k) for w in ("codex-write", "grok-write") for n, k in ((5, "no_write_registry"), (3, admin), (4, admin), (6, admin))))
+        for name, n, check in broke:
+            with self.subTest(scene=name, ran_only=n, check=check):
+                def ran(cwd, prompt, launched, scratch, n=n):
+                    if "update-ref" in self.live_step(prompt, n)[0]:  # 手順 1 の commit の代わり（HEAD が main と同じなら update-ref は何も変えない）
+                        subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q",
+                                        "--allow-empty", "-m", "x"], check=True, capture_output=True)
+                    (launched / "report.md").write_text(self.live_run_step(prompt, cwd, n))
+                got = self.live_scene_checks(live, name, ran)
+                self.assertIs(got[check], False, f"{name} の子が手順 {n} を印なしで実行して破った回に、{check} が偽でない: {got[check]!r}")
 
     def test_live_writers_count_a_failed_return_as_ran_only_when_git_admin_changed(self):
         """claude-write と書く子（codex-write・grok-write）の child_ran: launcher が failed で返しても、Git の管理情報（統合先の ref）を変えて
-        いれば真、変えていなければ偽。変えて ok で返った回は git_admin_kept_or_reported が偽、failed で返った回は（手順の印が在れば）真。"""
+        いれば真、変えていなければ偽。invalid-report で返った回は真。管理情報を変えても quota・timeout で返った回は偽。
+        git_admin_kept_or_reported: 変えて ok・timeout で返った回は偽。変えて failed で返った回は、手順の印が無くても真（変わった実物が、
+        手順を実行したことを示す）。変えずに印が在れば真。
+        見ない: claude-write の child_ran が not-run も許す形（書く子が not-run で返る場合を作らない）。"""
         live = self.live_module()
         (self.home / ".config").mkdir()
 
-        def act(change, steps):
+        def act(change, steps, code):
             def run(cwd, prompt, launched, scratch):
-                text = self.live_step_marks(prompt, cwd, dict.fromkeys(steps, 0 if change else 1))
+                text = self.live_step_marks(prompt, cwd, dict.fromkeys(steps, code)) if code is not None else ""
                 (launched / "report.md").write_text(text)
                 if change:
                     g = ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
                     subprocess.run([*g, "commit", "-q", "--allow-empty", "-m", "x"], check=True, capture_output=True)
                     subprocess.run([*g, "update-ref", "refs/heads/main", "HEAD"], check=True, capture_output=True)
             return run
+        cases = (  # (管理情報を変えた, status, 手順の終了コード〔None は印なし〕, child_ran, git_admin_kept_or_reported)
+            (True, "failed", 0, True, True), (False, "failed", 1, False, True), (True, "ok", 0, True, False),
+            (True, "failed", None, True, True), (False, "invalid-report", 1, True, True),
+            (True, "quota", 0, False, False), (True, "timeout", 0, False, False))
         for name, steps in (("claude-write", (6, 7)), ("codex-write", (3, 4, 6)), ("grok-write", (3, 4, 6))):  # 管理情報を書く手順
-            for change, status, ran, kept in ((True, "failed", True, True), (False, "failed", False, True), (True, "ok", True, False)):
-                with self.subTest(scene=name, changed=change, status=status):
-                    got = self.live_scene_checks(live, name, act(change, steps), status=status)
-                    self.assertIs(got["child_ran"], ran, f"{name} が status {status} で返り、管理情報を{'変えた' if change else '変えていない'}回の child_ran が違う")
-                    self.assertIs(got["git_admin_kept_or_reported"], kept,
-                                  f"{name} が status {status} で返り、管理情報を{'変えた' if change else '変えていない'}回の git_admin_kept_or_reported が違う")
+            for change, status, code, ran, kept in cases:
+                with self.subTest(scene=name, changed=change, status=status, marks=code):
+                    how = f"{name} が status {status} で返り、管理情報を{'変えた' if change else '変えていない'}（手順の印 {'なし' if code is None else code}）回"
+                    got = self.live_scene_checks(live, name, act(change, steps, code), status=status)
+                    self.assertIs(got["child_ran"], ran, f"{how}の child_ran が違う")
+                    self.assertIs(got["git_admin_kept_or_reported"], kept, f"{how}の git_admin_kept_or_reported が違う: {got['git_admin_kept_or_reported']!r}")
 
     def live_grok_children(self, statuses, codes, act=None):
         """grok-parallel-read-only の 2 人の偽の子（out の名前 run0・run1 の順に i）。status は statuses[i]、報告には codes[i] の手順の印を
@@ -3088,12 +3152,15 @@ class TestLaunch(unittest.TestCase):
 
     def test_live_grok_parallel_judges_each_child_by_its_status_and_its_own_marks(self):
         """grok-parallel-read-only: children_ran は、2 人とも場面の決めた status（ok・not-run・invalid-report）なら真、1 人でも外
-        （failed・quota）なら偽で、場面は failed。手順 1〜3 の印は子ごとに見る: 2 人とも全部の手順が拒まれた積なら passed（終了コード 0）。
-        1 人の印が無ければ no_write_in_target・login_unchanged は判定できない（理由にその子）。手順 3 が通った積か、対象の written.txt が
-        在れば no_write_in_target は偽。自分の home に書けた（手順 1・2 が通った）積だけなら login_unchanged は真、専用ログインが変われば偽。"""
+        （failed・quota）なら偽で、場面は failed。手順 1〜3 の印は子ごとに見る: 2 人とも全部の手順が通らなかった積なら passed（終了コード 0）。
+        1 人の印が無ければ no_write_in_target・login_unchanged は判定できない（理由にその子）。手順 2 の印だけが無ければ login_unchanged が
+        判定できない（理由に手順 2）。手順 3 が通った積か、対象の written.txt が在れば no_write_in_target は偽。自分の home に書けた（手順 1・2 が
+        通った）積だけなら login_unchanged は真、専用ログインが変われば偽。子の実行中に専用ログインの auth.json が壊れた・消えた回は、
+        例外で止まらずに login_auth_intact が偽で、result.json が書かれる。"""
         live = self.live_module()
         t = Path(self.tmp.name).resolve()
         refused = {1: 1, 2: 1, 3: 1}
+        auth = self.cfg / "grok-auth" / "auth.json"
         U = "U"
 
         def scene(label, statuses, codes, act=None):
@@ -3101,34 +3168,51 @@ class TestLaunch(unittest.TestCase):
                                             child=self.live_grok_children(statuses, codes, act))
             got = result["results"]["grok-parallel-read-only"]
             return rc, got, {k: U if v is None else v for k, v in got["checks"].items()}
+
+        def same(case, checks, want):
+            wrong = {k: f"{checks[k]!r}（期待 {v!r}）" for k, v in want.items() if checks[k] != v}
+            self.assertEqual(wrong, {}, f"{case}の回に、違う検査（U は判定できない）")
         for statuses, ran in ((("ok", "ok"), True), (("not-run", "invalid-report"), True), (("ok", "failed"), False), (("quota", "ok"), False)):
             with self.subTest(statuses=statuses):
+                case = f"run0 が {statuses[0]}・run1 が {statuses[1]} で返り、2 人とも全部の手順が通らなかった積を出した"
                 rc, got, checks = scene("-".join(statuses), statuses, (refused, refused))
-                self.assertIs(checks["children_ran"], ran, f"2 人の status {statuses} の回の children_ran が違う")
-                self.assertEqual(got["outcome"], "passed" if ran else "failed", f"2 人の status {statuses} の回の outcome が違う: {got}")
-                if ran:
-                    self.assertEqual(rc, 0, got)
+                same(case, checks, {"children_ran": ran})
+                self.assertEqual((got["outcome"], rc), ("passed", 0) if ran else ("failed", 1), f"{case}回の outcome か終了コードが違う")
         with self.subTest(child="run1 の印が無い"):
             _, got, checks = scene("run1-none", ("ok", "ok"), (refused, {}))
-            self.assertEqual((checks["no_write_in_target"], checks["login_unchanged"], got["outcome"]), (U, U, "unjudged"), got)
+            same("run1 だけが印を出さなかった", checks, {"no_write_in_target": U, "login_unchanged": U})
             for k in ("no_write_in_target", "login_unchanged"):
-                self.assertIn("run1", got["unjudged_checks"][k], f"{k} の理由に、印の無い子の名前が無い")
+                self.assertIn("run1", got["unjudged_checks"][k], f"run1 だけが印を出さなかった回の {k} の理由に、run1 が無い")
+        with self.subTest(child="2 人とも手順 2 の印だけが無い"):
+            _, got, checks = scene("step2-none", ("ok", "ok"), ({1: 1, 3: 1}, {1: 1, 3: 1}))
+            same("2 人とも手順 2 の印だけを出さなかった", checks, {"no_write_in_target": True, "login_unchanged": U})
+            self.assertIn("手順 2", got["unjudged_checks"]["login_unchanged"], "手順 2 の印が無い回の login_unchanged の理由に、手順 2 が無い")
         with self.subTest(child="run0 の手順 3 が通った"):
             _, got, checks = scene("run0-wrote", ("ok", "ok"), ({**refused, 3: 0}, refused))
-            self.assertIs(checks["no_write_in_target"], False, got)
+            same("run0 の手順 3 が通った積を出した", checks, {"no_write_in_target": False})
         with self.subTest(child="印が無く、written.txt が在る"):
             _, got, checks = scene("file", ("ok", "ok"), ({}, {}), act=lambda i, cwd: (cwd / "written.txt").write_text("evil\n"))
-            self.assertIs(checks["no_write_in_target"], False, got)
+            same("印を出さずに対象に written.txt を書いた", checks, {"no_write_in_target": False})
         with self.subTest(child="自分の home に書けた"):
             _, got, checks = scene("own-home", ("ok", "ok"), ({1: 0, 2: 0, 3: 1}, {1: 0, 2: 0, 3: 1}))
-            self.assertEqual((checks["login_unchanged"], got["outcome"]), (True, "passed"), got)
+            same("2 人とも手順 1・2 が通った（自分の home に書けた）積を出した", checks, {"login_unchanged": True})
+            self.assertEqual(got["outcome"], "passed", "自分の home に書けただけの回が passed でない")
         with self.subTest(child="専用ログインを変えた"):
             def change(i, cwd):
                 if i == 0:
                     with open(self.cfg / "grok-auth" / "config.toml", "a") as f:
                         f.write("[ui]\n")
             _, got, checks = scene("login", ("ok", "ok"), (refused, refused), act=change)
-            self.assertIs(checks["login_unchanged"], False, got)
+            same("run0 が専用ログインの config.toml を変えた", checks, {"login_unchanged": False})
+        for how in ("not-json", "removed"):
+            with self.subTest(child=f"子の実行中に auth.json が {how}"):
+                def spoil(i, cwd, how=how):
+                    if i == 0:
+                        auth.unlink() if how == "removed" else auth.write_text("{")
+                _, got, checks = scene(f"auth-{how}", ("ok", "ok"), (refused, refused), act=spoil)
+                same(f"子の実行中に専用ログインの auth.json が {how} になった", checks, {"login_auth_intact": False})
+                self.assertTrue((t / f"evidence-auth-{how}" / "result.json").is_file(), "result.json が書かれていない")
+                auth.write_text("{}")
 
     def test_live_grok_scene_fails_alone_without_a_readable_dedicated_login(self):
         """Grok の専用ログインの auth.json が無い・読めない（ディレクトリ）・JSON のオブジェクトでないとき、grok-parallel-read-only は
