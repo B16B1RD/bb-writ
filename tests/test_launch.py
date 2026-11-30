@@ -2782,6 +2782,28 @@ class TestLaunch(unittest.TestCase):
                     self.assertEqual([a for a in extra if a.startswith(("--model", "--effort"))], [],
                                      f"{name} が Claude Code の子に --model・--effort を渡している: {extra}")
 
+    def test_live_drvfs_claude_scenes_make_repos_where_background_auto_maintenance_does_not_run(self):
+        """drvfs の Claude Code の場面が作るリポジトリでは、commit の後の背景の auto maintenance が走らない（#111）。
+
+        launcher が呼ばれた時点の対象（書く場面では linked worktree）で、maintenance.auto が false に読める。背景の maintenance が
+        .git/objects/maintenance.lock を持ち続け、場面の後始末（remove_tree）が消す途中で lock の消失に当たって落ちた。
+        子が対象の中で打つ commit にも効くことを、この設定の読みで見る（背景の maintenance が実際に走らないかは見ない）。"""
+        live = self.live_module()
+        t = Path(self.tmp.name).resolve()
+        for i, name in enumerate(f"drvfs-claude-{k}-{s}" for k in ("read-only", "write") for s in ("linux", "windows")):
+            with self.subTest(name=name):
+                seen = []
+
+                def child(out, host, cwd, prompt, *extra, env=None, launcher=None):
+                    seen.append(subprocess.run(["git", "-C", str(cwd), "config", "--get", "maintenance.auto"],
+                                               env=env, capture_output=True, text=True).stdout.strip())
+                    raise LookupError("recorded")
+                m = t / f"win-{i}"
+                m.mkdir()
+                with self.assertRaises(LookupError):
+                    self.live_drvfs_scene(live, m, name, child)
+                self.assertEqual(seen, ["false"], f"{name} の対象で maintenance.auto が false でない（背景の auto maintenance が走る）: {seen}")
+
     def write_fake_launcher(self, outputs):
         """標準出力に、--host ごとに outputs の文を出す偽の launcher。終了コード 7、標準エラーに印（stderr-mark と host）。"""
         fake = Path(self.tmp.name) / "fake_launch.py"
