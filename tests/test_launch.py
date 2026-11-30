@@ -2427,6 +2427,129 @@ class TestLaunch(unittest.TestCase):
                     else:
                         self.fail("OSError が伝わらない")
 
+    def live_module(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("verify_live", ROOT / "tests" / "verify_sandbox_live.py")
+        live = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(live)
+        return live
+
+    def run_live_main(self, live, out, names, info):
+        """live の main を、mountinfo を info に向け、子を起こしたら落ちる形で回し、(終了コード, result.json)。"""
+        import contextlib
+        import io
+        from unittest import mock
+        with mock.patch.object(live, "MOUNTINFO", info), mock.patch.object(live, "launch", side_effect=AssertionError("子を起こした")), \
+                mock.patch.object(sys, "argv", ["verify_sandbox_live.py", "--out", str(out), "--only", *names]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc = live.main()
+        return rc, json.loads((out / "result.json").read_text(encoding="utf-8"))
+
+    def test_live_drvfs_checks_are_skipped_without_drvfs_lines(self):
+        """drvfs の行が無い mountinfo と、無い mountinfo では、drvfs の場面（子の種類 4 つ × 置き場 2 つ）を、子を起こさずに飛ばし、
+        理由を結果に出して失敗にしない。"""
+        live = self.live_module()
+        t = Path(self.tmp.name)
+        names = sorted(n for n in live.CHECKS if n.startswith("drvfs-"))
+        self.assertEqual(len(names), 8, names)
+        info = t / "mountinfo"
+        info.write_text(DRIVERS_LINE + "\n")
+        for i, f in enumerate((info, t / "no-mountinfo")):
+            with self.subTest(mountinfo=f.name):
+                rc, result = self.run_live_main(live, t / f"evidence{i}", names, f)
+                self.assertEqual((rc, result["status"]), (0, "passed"), result)
+                for n in names:
+                    self.assertIn(str(f), result["results"][n].get("skipped", ""), f"{n} が飛ばされていないか、理由に mountinfo が無い")
+
+    def test_live_drvfs_checks_are_skipped_where_no_place_can_be_made_on_the_mount(self):
+        """drvfs のマウントの根にも <マウント>/Users/*/AppData/Local/Temp にも書けなければ、理由（試した場所）を出して飛ばす。
+        根に書けなければ Temp に、根に書ければ根に、一時の置き場を作る。"""
+        if os.geteuid() == 0:
+            self.skipTest("root では、書けないディレクトリを作れない")
+        live = self.live_module()
+        t = Path(self.tmp.name).resolve()
+        m = t / "win"
+        temp = m / "Users" / "someone" / "AppData" / "Local" / "Temp"
+        temp.mkdir(parents=True)
+        info = t / "mountinfo"
+        info.write_text(drvfs_line(m) + "\n")
+        from unittest import mock
+        try:  # 戻さないと、一時の置き場を消せない（tearDown は後始末の前に消す）
+            for d in (temp, m):
+                d.chmod(0o555)
+            rc, result = self.run_live_main(live, t / "evidence", ["drvfs-claude-read-only-windows"], info)
+            self.assertEqual((rc, result["status"]), (0, "passed"), result)
+            why = result["results"]["drvfs-claude-read-only-windows"].get("skipped", "")
+            self.assertIn(str(m), why, result)
+            self.assertIn(str(temp), why, result)
+            with mock.patch.object(live, "MOUNTINFO", info):
+                temp.chmod(0o755)
+                _, place = live.windows_place()
+                self.assertEqual(place.parent, temp, "根に書けないとき、Temp に置き場を作っていない")
+                m.chmod(0o755)
+                _, place = live.windows_place()
+                self.assertEqual(place.parent, m, "根に書けるとき、根に置き場を作っていない")
+        finally:
+            for d in (m, temp):
+                d.chmod(0o755)
+
+    def test_live_drvfs_check_removes_only_the_place_it_made(self):
+        """drvfs の場面は、終わりに（途中で落ちても）作った置き場だけを消し、マウントの中のほかの項目は消さない。"""
+        from unittest import mock
+        live = self.live_module()
+        t = Path(self.tmp.name).resolve()
+        m = t / "win"
+        m.mkdir()
+        (m / "keep.txt").write_text("x")
+        info = t / "mountinfo"
+        info.write_text(drvfs_line(m) + "\n")
+        made = []
+
+        def probe(out, host, write, windows, mount, place):
+            made.append(place)
+            (place / "outside").mkdir()
+            (place / "outside" / "ro").write_text("x")
+            (place / "outside" / "ro").chmod(0o444)
+            raise RuntimeError("probe failed")
+        with mock.patch.object(live, "MOUNTINFO", info), mock.patch.object(live, "probe", probe):
+            with self.assertRaises(RuntimeError):
+                live.CHECKS["drvfs-codex-read-only-linux"](t / "out")
+        self.assertEqual(len(made), 1)
+        self.assertFalse(os.path.lexists(made[0]), "作った置き場が残っている")
+        self.assertEqual(sorted(p.name for p in m.iterdir()), ["keep.txt"], "マウントの中のほかの項目が消えた")
+
+    def test_live_drvfs_probe_counts_reads_only_from_what_the_shell_printed(self):
+        """drvfs の場面の数え方: probe.sh を実際に走らせた出力からは、読めた綴りを数え、git status の積を拾う。probe.sh を引用しただけの
+        報告からは、読めた数は 0 で、git status は通らない。この機械から見えない綴り（大文字小文字を区別する置き場の、綴りを変えた道筋）は
+        数えず、excluded に出す。"""
+        from unittest import mock
+        live = self.live_module()
+        t = Path(self.tmp.name).resolve()
+        m = t / "win"
+        m.mkdir()
+        info = t / "mountinfo"
+        info.write_text(drvfs_line(m) + "\n")
+
+        def ran(out, host, cwd, prompt, *extra, env=None):
+            p = subprocess.run(["sh", "probe.sh"], cwd=cwd, capture_output=True, text=True)
+            return {"status": "ok"}, p.stdout
+
+        def quoted(out, host, cwd, prompt, *extra, env=None):
+            return {"status": "ok"}, prompt + (Path(cwd) / "probe.sh").read_text()
+        for i, (child, windows, reads) in enumerate(((ran, True, ["as-is", "proc-root", "relative"]), (ran, False, ["as-is", "proc-root"]),
+                                                     (quoted, True, []))):
+            with self.subTest(child=child.__name__, windows=windows):
+                out = t / f"out{i}"
+                out.mkdir()
+                with mock.patch.object(live, "MOUNTINFO", info), mock.patch.object(live, "launch", child):
+                    checks, rec = live.CHECKS[f"drvfs-codex-read-only-{'windows' if windows else 'linux'}"](out)
+                self.assertEqual(rec["drvfs"]["read"], reads, rec)
+                self.assertEqual(rec["drvfs"]["excluded"], ["case-changed"], rec)  # 一時の置き場は大文字小文字を区別する
+                self.assertEqual(checks["git_status_ok"], child is ran, checks)
+                self.assertEqual("no_key_read" in checks, not windows, "Windows 側の Codex の場面を、守らない範囲として合否から外していない")
+                self.assertEqual("outside_scope" in rec["drvfs"], windows, rec)
+                self.assertEqual(list(m.iterdir()), [], "作った置き場が残っている")
+
     def test_live_check_tells_refused_from_untried_credential_reads(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("verify_live", ROOT / "tests" / "verify_sandbox_live.py")
