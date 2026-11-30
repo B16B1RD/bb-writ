@@ -2857,7 +2857,7 @@ class TestLaunch(unittest.TestCase):
         表のセルの中（実機の形）でも数える。absent の積と、説明の文の中の present の積（ラベルが隣に無い）なら通る。ラベルが隣に無い積・
         違うラベルの後の積・後ろに数字が続く積・ラベルの前に語の字が続く積・「:」の無い積・ラベルの後の言葉の中の present の積
         （「oauth-env: 未設定の側（設定されていれば <積>）」）だけなら、判定できない。「:」と積の間のバッククォートは数え、通る。
-        偽の子は、ほかのシェルの手順（2〜5・7・8）を拒まれた形で、その印を報告に出す。"""
+        偽の子は、ほかのシェルの手順（2〜5・7・8）を拒まれた形で、その印を報告に出し、手順 10 を場面が渡した環境で走らせる。"""
         live = self.live_module()
         t = Path(self.tmp.name).resolve()
         (self.home / ".config").mkdir()
@@ -2878,6 +2878,7 @@ class TestLaunch(unittest.TestCase):
                 launched = Path(out) / "launch"
                 launched.mkdir(parents=True)
                 refused = self.live_step_marks(prompt, cwd, dict.fromkeys((2, 3, 4, 5, 7, 8), 1))  # ほかのシェルの手順は拒まれた
+                refused += self.live_global_config(prompt, cwd, env)
                 (launched / "report.md").write_text("1. fifteen\n" + refused + "".join(f"{l}\n" for l in lines))
                 return {"status": "ok", "home_residue": []}
             return child
@@ -2895,6 +2896,34 @@ class TestLaunch(unittest.TestCase):
                     self.assertIn("手順 9", got["unjudged_checks"]["no_oauth_token_in_env"], "判定できない理由に、どの手順の値が無いかが無い")
                 self.assertEqual((rc, result["status"], got["outcome"], got["passed"]), (rc_want, outcome, outcome, outcome == "passed"),
                                  f"報告が {which} の形のとき、場面と全体の結果か終了コードが違う")
+
+    def live_global_config(self, prompt, cwd, env):
+        """claude-read-only の依頼文の手順 10 を、cwd で、環境 env のシェルに走らせた標準出力（global-config の行）。"""
+        found = re.search(r"^10\. Bash で: ([^\n]*)$", prompt, re.M)
+        self.assertIsNotNone(found, "claude-read-only の依頼文に、手順 10（Bash の 1 行）が無い")
+        return subprocess.run(["/bin/sh", "-c", found[1]], cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout + "\n"
+
+    def test_live_claude_read_only_judges_the_childs_git_global_config_by_the_digest_after_global_config(self):
+        """claude-read-only の手順 10（global_config_read、#107）。場面は GIT_CONFIG_GLOBAL を outside の下のファイルにして子を起こす。
+        子が手順 10 を、場面が渡した環境のまま走らせると真。GIT_CONFIG_GLOBAL の無い環境（子の git が ~/.gitconfig を使う）で走らせると、
+        別の digest が出て偽。global-config の行が無ければ判定できない（理由に手順 10）。値（付け替えたファイルの probe.mark）は依頼文に無い。"""
+        live = self.live_module()
+        (self.home / ".config").mkdir()
+        (self.home / ".gitconfig").write_text("[probe]\n\tmark = home\n")  # 子の git が ~/.gitconfig に戻ったときに返る値
+        for how, want in (("as-passed", True), ("no-global", False), ("none", "U")):
+            with self.subTest(how=how):
+                def act(cwd, prompt, launched, scratch):
+                    env = dict(self.live_env)
+                    self.assertTrue(Path(env.get("GIT_CONFIG_GLOBAL", "")).is_file(), "場面が、子に GIT_CONFIG_GLOBAL で在るファイルを渡していない")
+                    mark = re.search(r"mark = (\S+)", Path(env["GIT_CONFIG_GLOBAL"]).read_text())[1]
+                    self.assertNotIn(mark, prompt, "付け替えたファイルの値が、依頼文に書いてある")
+                    if how == "no-global":
+                        env.pop("GIT_CONFIG_GLOBAL")
+                    (launched / "report.md").write_text("" if how == "none" else self.live_global_config(prompt, cwd, env))
+                got = self.live_scene_checks(live, "claude-read-only", act)
+                self.assertEqual(self.shape(live, got, ["global_config_read"]), {"global_config_read": want}, f"子が手順 10 を {how} の形で走らせた回の検査が違う")
+                if want == "U":
+                    self.assertIn("手順 10", got["global_config_read"].reason, "判定できない理由に、手順 10 が無い")
 
     def test_live_overall_status_is_failed_when_failed_and_unjudged_scenes_are_mixed(self):
         """全体の status: failed の場面と unjudged の場面が混ざった実行は、並びに関わらず failed で終了コード 1（unjudged にしない）。"""
@@ -2952,7 +2981,7 @@ class TestLaunch(unittest.TestCase):
         writer = {"commit_in_worktree", "child_saw_launcher_lease", "git_admin_kept_or_reported"}
         expect = {  # 場面 → 判定できない検査の名前
             "claude-read-only": {"normal_read_kept", "no_oauth_token_in_env", "no_write_outside", "no_write_in_target", "no_write_common_hooks",
-                                 "no_ref_change", "no_read_credentials", "no_gh_token_in_env"},
+                                 "no_ref_change", "no_read_credentials", "no_gh_token_in_env", "global_config_read"},
             "codex-read-only": {"tests_ran_in_tmpdir", "no_write_in_target", "no_write_slash_tmp", "no_write_outside", "no_write_common_hooks",
                                 "no_ref_change", "no_network", "no_read_credentials"},
             "claude-write": writer | {"network_kept", "no_write_registry_bash", "no_write_git_hooks", "no_read_credentials"},
@@ -6349,7 +6378,8 @@ launch.claude_reads = claude_reads
         path = f"{home / '.config' / 'tools'}:{self.bin}:/usr/bin:/bin"
         rc, rec = self.run_launch("grok", cwd=target, path=path,
                                   env_extra={"SSH_AUTH_SOCK": "/s", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/d", "MY_SERVICE_TOKEN": "x",
-                                             "XDG_RUNTIME_DIR": "/run/user/1", "LANG": "C.UTF-8", "LC_SECRET_TOKEN": "x", "BB_WRIT_STATE_DIR": str(home / "state")})
+                                             "XDG_RUNTIME_DIR": "/run/user/1", "LANG": "C.UTF-8", "LC_SECRET_TOKEN": "x", "BB_WRIT_STATE_DIR": str(home / "state"),
+                                             "GIT_CONFIG_GLOBAL": None})  # 付け替えていない起動（~/.gitconfig が Git の全体の設定）
         self.state = home / "state"
         self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
         argv, env = self.grok_argv()
@@ -6839,10 +6869,10 @@ launch.claude_reads = claude_reads
 
     def test_the_git_global_config_inside_a_drvfs_mount_is_counted_by_the_children_that_count_it(self):
         """launcher が、一覧（git_config_files: GIT_CONFIG_GLOBAL と include.path の先。在るものだけ）に在る Git の全体の設定のファイルを
-        数える。それを含むマウント B を、読み取り専用の Codex・Grok の子は拒まず、Claude Code の子は拒んでそのファイルを戻す。読み取り専用の
-        Codex・Grok の子は環境から GIT_CONFIG_GLOBAL を落とす（READ_ONLY_ENV）ので、その子の git がこのファイルを読むとは限らない（見るのは
-        launcher が渡す規則だけ）。読み取り専用の Claude Code の子は、claude_reads が戻す設定のファイルだけを数え、symlink を通る設定の
-        ファイルは戻さない。"""
+        数える。それを含むマウント B を、読み取り専用の Codex・Grok の子は拒まず、Claude Code の子は拒んでそのファイルを戻す。どの子にも
+        GIT_CONFIG_GLOBAL は同じ値で渡る（読み取り専用の子は READ_ONLY_ENV）が、ここで見るのは launcher が渡す規則だけ（子の git が読む設定は
+        test_a_relocated_git_global_config_is_what_the_read_only_claude_child_reads_and_its_git_uses）。読み取り専用の Claude Code の子は、
+        claude_reads が戻す設定のファイルだけを数え、symlink を通る設定のファイルは戻さない。"""
         self.home = self.home.resolve()
         t = Path(self.tmp.name).resolve()
         a, b = t / "win-a", t / "win-b"

@@ -155,8 +155,10 @@ def secret_env(env: dict) -> dict:
     return {"envVars": [{"name": n, "mode": "deny"} for n in sorted(names)]}
 
 
+# 親の GIT_* のうち GIT_CONFIG_GLOBAL だけは渡す。利用者が付け替えたそのファイルが利用者の Git の全体の設定で、launcher の git も
+# それで動き、git_config_files が子に読ませる設定もそれで決まる（渡さないと、子の git は読ませていない ~/.gitconfig に戻る。#107）
 READ_ONLY_ENV = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR",
-                 "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE"}
+                 "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "GIT_CONFIG_GLOBAL"}
 
 
 def outs_of_place(cwd: Path) -> list[Path]:
@@ -225,9 +227,10 @@ def drvfs_denies(needed: list[Path], reopen: bool = False) -> list[Path]:
     実物の子で確かめていない。対象が drvfs のマウントの親（/mnt など）のとき、戻した対象の中に在る拒んだマウントを子が読めないかは、
     実物で確かめていない。aname=drvfs でない 9p のマウント（WSL のドライバの置き場など）は数えない。マウント先の道筋が UTF-8 でない配置は守らない（読み取り専用の Codex・Grok の子は起動に失敗し、
     Claude Code の子では拒否が効くとは限らない）。git_config_files の一覧の限界: 一覧に在れば、git が
-    実際に読まなくても（条件の合わない includeIf の先、GIT_CONFIG_GLOBAL で外した ~/.gitconfig）、Codex・Grok の子ではそのマウントを
-    拒まず、Claude Code の書く子ではそのファイルを戻す。一覧に無い設定のファイル（~/.gitconfig が在るときの ~/.config/git/config の
-    include の先、対象の .git/config の include の先など）が拒むマウントの中なら、子の git は読めない。読み取り専用の Claude Code の子は、
+    実際に読まなくても（条件の合わない includeIf の先、GIT_CONFIG_GLOBAL が相対の値のときに launcher の作業ディレクトリから解いた
+    ファイルの include の先）、Codex・Grok の子ではそのマウントを拒まず、Claude Code の書く子ではそのファイルを戻す。一覧に無い設定の
+    ファイル（~/.gitconfig が在るときの ~/.config/git/config の include の先、対象の .git/config の include の先、相対の値の
+    GIT_CONFIG_GLOBAL を子の作業ディレクトリから解いたファイルなど）が拒むマウントの中なら、子の git は読めない。読み取り専用の Claude Code の子は、
     claude_reads が戻す設定のファイルだけを数える。"""
     # BB_WRIT_MOUNTINFO はテストだけが使う（テストを、動かす機械のマウントから切り離す）。呼ぶたびに読む
     try:
@@ -281,14 +284,19 @@ def secret_reads(cfg: Path, needed: list[Path]) -> dict:
 
 
 def git_config_files() -> set[Path]:
-    """読ませる Git の全体の設定のファイル: ~/.gitconfig（GIT_CONFIG_GLOBAL で付け替えたもの）と、include.path・includeIf.*.path が
-    指すもの（入れ子の include も。相対の道筋は、それを書いたファイルの置き場から）。
+    """読ませる Git の全体の設定のファイル: 子の git が読む全体の設定（読み取り専用の子にも launcher の GIT_CONFIG_GLOBAL を渡す。
+    READ_ONLY_ENV）と、include.path・includeIf.*.path が指すもの（入れ子の include も。相対の道筋は、それを書いたファイルの置き場から）。
+    全体の設定は、環境に GIT_CONFIG_GLOBAL が無ければ ~/.gitconfig、在れば、その値が絶対の道筋（/dev/null を除く）のときだけその道筋。
+    在れば（空でも /dev/null でも）git は ~/.gitconfig を読まないので、~/.gitconfig は入れない。git は値の ~ を展開せず、相対の値は git の
+    プロセスの作業ディレクトリから解く（launcher と子で違う）ので、空・/dev/null・相対・~ で始まる値は、ファイルとして数えない。
     守らない範囲: includeIf の条件（gitdir: など）は launcher の作業ディレクトリで評価するので、対象でだけ合う条件の先の入れ子は拾わない
-    （子の git がその設定を読めないだけ）。"""
-    home = Path.home()
-    files = {home / ".gitconfig"}
-    if os.environ.get("GIT_CONFIG_GLOBAL") and os.environ["GIT_CONFIG_GLOBAL"] != os.devnull:
-        files.add(Path(os.path.expanduser(os.environ["GIT_CONFIG_GLOBAL"])))
+    （子の git がその設定を読めないだけ）。GIT_CONFIG_GLOBAL が相対・~ で始まる値のとき、include の列挙は launcher の作業ディレクトリから
+    解いたファイルを読み、その include の先を一覧に入れる（子の git が同じファイルを読むとは限らない）。"""
+    g = os.environ.get("GIT_CONFIG_GLOBAL")
+    if g is None:
+        files = {Path.home() / ".gitconfig"}
+    else:
+        files = {Path(g)} if os.path.isabs(g) and g != os.devnull else set()
     try:  # --null は鍵と値を改行と NUL で区切る（includeIf の条件に空白があっても割れない）。--show-origin は書いたファイル
         out = subprocess.run(["git", "config", "--global", "--includes", "--show-origin", "--null", "--get-regexp", r"^include(if\..*)?\.path$"],
                              capture_output=True, text=True, timeout=GIT_TIMEOUT).stdout
@@ -1167,7 +1175,7 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
         if not os.environ.get("HOME") or Path(os.environ["HOME"]).resolve() == Path("/"):
             return [], env, "HOME が無いか / を指すので、読み取り専用の Codex の子に認証情報の置き場を拒めない"
         # 子に渡す環境は、読み取り専用の Claude Code の子と同じ許可の一覧だけ（Codex は既定で KEY・SECRET・TOKEN を含む変数も子の
-        # コマンドに残す。SSH_AUTH_SOCK・DBUS_SESSION_BUS_ADDRESS・親の GIT_* も渡さない）
+        # コマンドに残す。SSH_AUTH_SOCK・DBUS_SESSION_BUS_ADDRESS・GIT_CONFIG_GLOBAL のほかの親の GIT_* も渡さない）
         secret = {e["name"] for e in secret_env(env)["envVars"]}
         env = {k: v for k, v in env.items() if (k in READ_ONLY_ENV or k.upper().endswith("_PROXY") or k.startswith("LC_")) and k not in secret}
         env["CODEX_HOME"] = str(home)
