@@ -162,7 +162,10 @@ def secret_env(env: dict) -> dict:
 # 同じ道筋のファイルが子の全体の設定になりうる）。
 # XDG_CONFIG_HOME は渡さない。子の拒否と戻しはどれも ~/.config を前提にしている（SECRET_PLACES の .config、戻す ~/.config/git、
 # 拒む ~/.config/git/credentials）ので、渡すと gh の設定（$XDG_CONFIG_HOME/gh）と git の credential store
-# （$XDG_CONFIG_HOME/git/credentials）の探し先が拒否の外へ移る。子の git は ~/.config/git/config を読み、git_config_files もそれを数える（#110）
+# （$XDG_CONFIG_HOME/git/credentials）の探し先が拒否の外へ移る。子の git は ~/.config/git/config を読み、git_config_files もそれを数える（#110）。
+# 渡さない影響: 読み取り専用の子の git は、利用者が付け替えた $XDG_CONFIG_HOME/git の config・ignore・attributes の代わりに
+# ~/.config/git のものを使う（全体の設定が $XDG_CONFIG_HOME/git/config にしか無ければ、子の git は全体の設定なしで動く。git 2.43 で、
+# XDG_CONFIG_HOME の有無で git check-ignore・git status --ignored・git check-attr・git config の結果が 2 つの置き場に従って変わった）
 READ_ONLY_ENV = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR",
                  "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "GIT_CONFIG_GLOBAL"}
 
@@ -304,7 +307,9 @@ def git_config_files(env: dict) -> set[Path]:
     在れば（空でも /dev/null でも）git は ~/.gitconfig も $XDG_CONFIG_HOME/git/config も読まないので、どちらも入れない。git は値の ~ を
     展開せず、相対の値は git のプロセスの作業ディレクトリから解く（launcher と子で違う）ので、空・相対・~ で始まる値は、ファイルとして
     数えない。include の列挙は、全体の設定を 1 つずつ GIT_CONFIG_GLOBAL に置いた env で git を流して行う（git config --global は、
-    ~/.gitconfig が在ると $XDG_CONFIG_HOME/git/config を読まない。在らない全体の設定は流さない）。
+    ~/.gitconfig が在ると $XDG_CONFIG_HOME/git/config を読まない。man git-config の --global は両方から読むと書くが、git 2.43 の実物は
+    ~/.gitconfig の値だけを返した）。GIT_CONFIG_GLOBAL が在れば、その値を（無いファイルでも）そのまま流し、無いときの 2 つのうち、
+    無いものは流さない。
     守らない範囲: includeIf の条件（gitdir: など）は launcher の作業ディレクトリで評価するので、対象でだけ合う条件の先の入れ子は拾わない
     （子の git がその設定を読めないだけ）。GIT_CONFIG_GLOBAL が相対・~ で始まる値のとき、include の列挙は launcher の作業ディレクトリから
     解いたファイルを読み、その include の先を一覧に入れる（子の git が同じファイルを読むとは限らない）。GIT_CONFIG_GLOBAL が在るとき、git は
@@ -314,7 +319,10 @@ def git_config_files(env: dict) -> set[Path]:
     認証情報の置き場（~/.config の下など）と bb-writ の設定の置き場は、読み取り専用の子も Claude Code の書く子（前から）も読めず、
     ホームの下の symlink を通る道筋と bb-writ の状態の置き場は、読み取り専用の Claude Code の子が読めない。読み取り専用の子には
     XDG_CONFIG_HOME を渡さない（READ_ONLY_ENV）ので、その子の git は、利用者が付け替えた $XDG_CONFIG_HOME/git/config を使わず
-    ~/.config/git/config を読む（前からの振る舞い。一覧もそれに合わせる）。"""
+    ~/.config/git/config を読む（前からの振る舞い。一覧もそれに合わせる）。XDG_CONFIG_HOME が相対の値のとき（書く子だけに渡る）、一覧は
+    launcher の作業ディレクトリから解いたファイルを数え、子の git は子の作業ディレクトリから解く。HOME が相対の値のときも同じ。2 つの
+    全体の設定にまたがる includeIf の条件（一方の全体の設定の値を、もう一方の includeIf hasconfig: が見る形）は、ファイルを 1 つずつ
+    数えるので評価されず、その先の入れ子を拾わない（子の git がその設定を読めないだけ）。"""
     g = env.get("GIT_CONFIG_GLOBAL")
     if g is not None:
         files, sources = ({Path(g)} if os.path.isabs(g) else set()), [g]
