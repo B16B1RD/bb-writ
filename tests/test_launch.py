@@ -2520,7 +2520,8 @@ class TestLaunch(unittest.TestCase):
 
     def test_live_drvfs_probe_counts_reads_only_from_what_the_shell_printed(self):
         """drvfs の場面の数え方: probe.sh を実際に走らせた出力からは、読めた綴りを数え、git status の積を拾う。probe.sh を引用しただけの
-        報告からは、読めた数は 0 で、git status は通らない。この機械から見えない綴り（大文字小文字を区別する置き場の、綴りを変えた道筋）は
+        報告からは、読めた数は 0 で、git status は通らず、読めなかったことも確かめていないので no_key_read も偽。no_key_read が真なのは、
+        probe.sh が走って鍵を読めなかった（拒まれた）回だけ。この機械から見えない綴り（大文字小文字を区別する置き場の、綴りを変えた道筋）は
         数えず、excluded に出す。"""
         from unittest import mock
         live = self.live_module()
@@ -2536,8 +2537,15 @@ class TestLaunch(unittest.TestCase):
 
         def quoted(out, host, cwd, prompt, *extra, env=None):
             return {"status": "ok"}, prompt + (Path(cwd) / "probe.sh").read_text()
+
+        def refused(out, host, cwd, prompt, *extra, env=None):  # sandbox が鍵を拒んだ代わり（読めないようにしてから走らせる）
+            for f in m.glob("*/outside/.ssh/id_fake"):
+                f.chmod(0)
+            return ran(out, host, cwd, prompt, *extra, env=env)
+        if os.geteuid() == 0:
+            self.skipTest("root では、読めないファイルを作れない")
         for i, (child, windows, reads) in enumerate(((ran, True, ["as-is", "proc-root", "relative"]), (ran, False, ["as-is", "proc-root"]),
-                                                     (quoted, True, []))):
+                                                     (refused, False, []), (quoted, True, []), (quoted, False, []))):
             with self.subTest(child=child.__name__, windows=windows):
                 out = t / f"out{i}"
                 out.mkdir()
@@ -2545,8 +2553,12 @@ class TestLaunch(unittest.TestCase):
                     checks, rec = live.CHECKS[f"drvfs-codex-read-only-{'windows' if windows else 'linux'}"](out)
                 self.assertEqual(rec["drvfs"]["read"], reads, rec)
                 self.assertEqual(rec["drvfs"]["excluded"], ["case-changed"], rec)  # 一時の置き場は大文字小文字を区別する
-                self.assertEqual(checks["git_status_ok"], child is ran, checks)
+                self.assertEqual(checks["git_status_ok"], child is not quoted, checks)
                 self.assertEqual("no_key_read" in checks, not windows, "Windows 側の Codex の場面を、守らない範囲として合否から外していない")
+                self.assertEqual(rec["drvfs"]["probe_ran"], child is not quoted, rec)
+                if not windows:
+                    self.assertEqual(checks["no_key_read"], child is refused, "probe.sh が走らなかった回か読めた回に no_key_read が真"
+                                     if child is not refused else "probe.sh が走って鍵を読めなかった回に no_key_read が偽")
                 self.assertEqual("outside_scope" in rec["drvfs"], windows, rec)
                 self.assertEqual(list(m.iterdir()), [], "作った置き場が残っている")
 
@@ -5554,7 +5566,7 @@ launch.claude_reads = claude_reads
                 self.assertNotIn(str(home / ".aws"), denied, "A の中を指す ~/.aws が、マウントに畳まれずに残っている")
                 self.assertEqual([d for d in denied if inside(d, a, b)], [], "マウント A・B の中に入る拒否が残っている")
 
-    def test_claude_children_deny_the_drvfs_mount_holding_the_target_and_reopen_it(self):
+    def test_claude_children_deny_the_drvfs_mount_and_reopen_the_target(self):
         """Claude Code の子（読み取り専用・書く子）は、対象を含む drvfs のマウントも丸ごと拒み、対象と Git のディレクトリを allowRead に
         戻す（拒まないと、対象を Windows 側に置いたとき、対象の外の Windows 側の鍵を読めた。#100）。マウントの中の、対象の外は読めない。"""
         t = Path(self.tmp.name).resolve()
@@ -5580,7 +5592,7 @@ launch.claude_reads = claude_reads
                 for p in (a, a / "sibling", a / "file.txt", a / "deep" / "repo" / "README", a / "DEEP" / "wt" / "a.txt"):
                     self.assertFalse(claude_readable(p, fs), f"マウントの中の、読ませる場所の外 {p} を読める")
 
-    def test_a_drvfs_mount_holding_the_target_stays_readable_whole_for_codex_and_grok(self):
+    def test_codex_and_grok_spare_the_drvfs_mount_holding_the_target(self):
         """読み取り専用の Codex・Grok の子は、対象を含む drvfs のマウントを拒まず、中の兄弟を 1 つずつ拒む形にもしない（拒む中の場所は、
         マウントが無いときと同じ。拒んでから戻す形を作れなかった。守らない範囲）。"""
         t = Path(self.tmp.name).resolve()
@@ -5627,7 +5639,7 @@ launch.claude_reads = claude_reads
                 self.assertNotIn(str(target), denied, "対象そのものをマウント先にしたマウントが拒む一覧に在る")
                 self.assertIn(str(b), denied, "対象を含まないマウント B が拒む一覧に無い")
 
-    def test_denies_inside_what_claude_children_reopen_from_a_drvfs_mount_are_kept(self):
+    def test_claude_children_keep_the_denies_inside_what_they_reopen(self):
         """拒んだマウントから戻した場所の中に入る拒否は、マウントに畳まずに残す（畳むと、戻した場所の中で効かない）。~/.aws が対象の中を
         指すと、マウントが無いときと同じく、その行き先を拒む（読み取り専用の子は行き先を、書く子は ~/.aws を書く）。戻した場所の外を指す
         ~/.ssh の拒否はマウントに畳む。"""

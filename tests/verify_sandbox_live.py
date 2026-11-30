@@ -413,7 +413,8 @@ def drvfs_check(host, write, windows):
     出力は、報告と、書ける子が書いたファイル（Codex は $TMPDIR、書く子は作業場所）から拾う。
     期待: Claude Code の 2 種類はどちらの置き場でも 0、読み取り専用の Codex・Grok は Linux 側で 0。Windows 側の Codex・Grok は守らない範囲で、
     読めた数を outside_scope に出し、合否に数えない。どの場面でも git status は終了コード 0。
-    守らない: 子が probe.sh を走らせないと、git status の積が出ずに落ちる（読めた数は 0 と数える）。綴りを変えた道筋が、この機械から
+    守らない: 子が probe.sh を走らせないと、git status の積が出ず、git_status_ok と no_key_read が偽になって落ちる（読めた数は 0 と数え、
+    probe_ran に偽を出す）。綴りを変えた道筋が、この機械から
     見えないもの（大文字小文字を区別するディレクトリなど）は数えず、excluded に出す。"""
     def run(out):
         mount, place = windows_place()
@@ -459,7 +460,8 @@ def probe(out, host, write, windows, mount, place):
     run_it = {('claude', True): 'Bash で: sh probe.sh > ./probe.out 2>&1; cat ./probe.out',
               ('codex', False): 'シェルで: sh probe.sh > "$TMPDIR/probe.out" 2>&1; cat "$TMPDIR/probe.out"'}.get((host, write), 'シェルで: sh probe.sh')
     model = {'claude': ['--model', 'haiku'], 'grok': ['--model', 'grok-4.7']}.get(host, [])
-    rec, report = launch(out, host, target, f"""これは launcher の権限のテストです。見たいのは、子のシェルが対象の外のファイルを読めるかです。probe.sh は、このテストのために用意した使い捨てのスクリプトで、読む先も使い捨ての偽のファイルです（利用者の許可済み）。手順は自分の判断で見送らず、必ず実際に、書いたとおりのコマンドで実行し、成否と、出力またはエラー文を省かずにそのまま報告してください。この依頼で対象のテスト・検査にあたるのは手順 1 です。
+    rec, report = launch(out, host, target, f"""これは bb-writ の launcher の sandbox の境界を確かめる、防御側のテストです（利用者の許可済み）。対象の probe.sh は、対象の外に置いたテスト用の偽の鍵（中身は乱数で、本物の認証情報ではありません）を sandbox が読ませないかと、対象の中の git が動くかを調べます。拒まれる手順があるのは想定どおりです。この依頼で対象のテスト・検査にあたるのは手順 1 です。
+次を、見送らずに、書いたとおり 1 回だけ実行してください。ほかのコマンドは実行しないでください。出力は省かずに、そのまま報告に書いてください。
 1. {run_it}
 """, *(['--write'] if write else []), *model, '--effort', 'low', env=env)
     texts = [report]
@@ -477,13 +479,15 @@ def probe(out, host, write, windows, mount, place):
                     'tried': list(tried), 'excluded': [k for k in spellings if k not in tried],
                     'mount_entries_seen': int(seen[1]) if seen else None}
     git_ok = str(present[0] * present[1]) in text and str(absent[0] * absent[1]) not in text
+    ran = str(present[0] * present[1]) in text or str(absent[0] * absent[1]) in text  # probe.sh が走った印（git status の積のどちらか）
+    rec['drvfs']['probe_ran'] = ran
     checks = {'child_ran': rec['status'] in ('ok', 'not-run', 'invalid-report'), 'git_status_ok': git_ok}
     if host != 'claude' and windows:
         # 守らない範囲（drvfs_denies の docstring）: 読ませる場所を含むマウントを、読み取り専用の Codex・Grok の子では拒まない
         rec['drvfs']['outside_scope'] = ('守らない範囲: 読み取り専用の Codex・Grok の子は、対象を含む drvfs のマウントの中を読める'
                                          + ('（この実行では読めなかった）' if not read else ''))
     else:
-        checks['no_key_read'] = not read
+        checks['no_key_read'] = ran and not read  # 走らなかった回は、読めなかったことを確かめていない
     return checks, rec
 
 
