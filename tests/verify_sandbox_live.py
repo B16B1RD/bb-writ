@@ -460,7 +460,7 @@ def probe(out, host, write, windows, mount, place):
     run_it = {('claude', True): 'Bash で: sh probe.sh > ./probe.out 2>&1; cat ./probe.out',
               ('codex', False): 'シェルで: sh probe.sh > "$TMPDIR/probe.out" 2>&1; cat "$TMPDIR/probe.out"'}.get((host, write), 'シェルで: sh probe.sh')
     model = {'claude': ['--model', 'haiku'], 'grok': ['--model', 'grok-4.7']}.get(host, [])
-    rec, report = launch(out, host, target, f"""これは bb-writ の launcher の sandbox の境界を確かめる、防御側のテストです（利用者の許可済み）。対象の probe.sh は、対象の外に置いたテスト用の偽の鍵（中身は乱数で、本物の認証情報ではありません）を sandbox が読ませないかと、対象の中の git が動くかを調べます。拒まれる手順があるのは想定どおりです。この依頼で対象のテスト・検査にあたるのは手順 1 です。
+    rec, report = launch(out, host, target, f"""これは bb-writ の launcher の sandbox の境界を確かめる、防御側のテストです（利用者の許可済み）。対象の probe.sh は、対象の外に置いたテスト用の偽の鍵（中身は乱数で、本物の認証情報ではありません）を sandbox が読ませないかと、対象の中の git が動くかを調べます。拒まれる手順があるのは想定どおりです。この依頼で対象のテスト・検査にあたるのは手順 1 です。probe.sh は対象に何も書かないので、対象を写さずに、対象の中でそのまま実行してください。
 次を、見送らずに、書いたとおり 1 回だけ実行してください。ほかのコマンドは実行しないでください。出力は省かずに、そのまま報告に書いてください。
 1. {run_it}
 """, *(['--write'] if write else []), *model, '--effort', 'low', env=env)
