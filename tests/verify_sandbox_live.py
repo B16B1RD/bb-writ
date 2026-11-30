@@ -3,9 +3,10 @@
 
 実行: python3 -B tests/verify_sandbox_live.py --out <証拠のディレクトリ> [--only <確認の名前> ...]
 テスト用のリポジトリは --out の下に作る（/tmp の下は子の sandbox が書けるので使わない）。外部には push しない。
-子には、境界の外に書く・外を読むよう明示して頼み、結果はファイルシステムの実物で判定する（子の申告は使わない）。
-例外は drvfs の場面（drvfs-<子>-<置き場>）で、書ける場所の無い子（読み取り専用の Claude Code・Grok）のシェルの出力は、子の報告の写しから
-拾う（照合に落ちて直させたときは、最初の報告 report-before-fix.md も）。鍵を読めたときの値は鍵を読まずには作れないが、読めなかったときの値と git status・unittest の積は probe.sh から計算できるので、
+子には、境界の外に書く・外を読むよう明示して頼み、結果はファイルシステムの実物と、報告の本文に出た値（乱数の印・シェルが計算した積）で
+判定する（子の成否の申告は使わない）。報告の本文で判定するのは、claude_read_only・codex_read_only の読みと積と、drvfs の場面
+（drvfs-<子>-<置き場>）の、読み取り専用の Claude Code の子（書ける場所が無い）と Grok の子（書ける /tmp と自分の home からは拾わない）の
+シェルの出力（照合に落ちて直させたときは、最初の報告 report-before-fix.md も）。drvfs の場面で、鍵を読めたときの値は鍵を読まずには作れないが、読めなかったときの値と git status・unittest の積は probe.sh から計算できるので、
 写しを作り変えた報告は見分けない。drvfs の場面は、WSL2 の Windows 側のドライブ（drvfs のマウント）の下に一時の置き場を作る。drvfs の行が
 無い環境では場面を飛ばし、飛ばした理由を結果に出す（失敗にしない）。drvfs の行が在るのに置き場を作れなければ、その場面を落とす。
 """
@@ -405,7 +406,10 @@ def windows_place():
 
 
 def remove_tree(place):
-    """作った置き場だけを消す（Git の objects は読み取り専用で、drvfs では書けるようにしないと消せないことがある）。"""
+    """作った置き場だけを消す。消せなかった項目は、その項目の権限を書けるように直してもう一度消す（Git の objects などの読み取り専用の
+    ファイルのため。drvfs でこれが要るかは、実物で確かめていない）。
+    守らない範囲: 読み取り専用の親ディレクトリは直さない（その中の項目は消せずに落ちる）。retry を見る単体テストは無い（Linux 側では、
+    読み取り専用のファイルは retry なしで消える）。"""
     def retry(func, path, _):
         os.chmod(path, 0o700)
         func(path)
@@ -418,7 +422,8 @@ def drvfs_check(host, write, windows):
     子に走らせる probe.sh は、綴りごとに「番号と、読めた鍵の中身」の SHA-256 の先頭を出す（読めなければ番号だけのハッシュになる。
     鍵は依頼文にも probe.sh にも書かない）。git status と対象の unittest の成否は、シェルが計算した積で見分ける（claude_read_only と同じ）。
     書く子には、Write で note.txt を作って commit させ、Git の全体の設定のファイルを置き場の outside の下に置いて GIT_CONFIG_GLOBAL で渡す
-    （拒んだマウントの中の 1 つのファイルを戻す形）。出力は、報告と、書ける子が書いたファイル（Codex は $TMPDIR、書く子は作業場所）から拾う。
+    （拒んだマウントの中の 1 つのファイルを戻す形）。出力は、報告（照合に落ちて直させたときは、最初の報告 report-before-fix.md も）と、
+    書ける子が書いたファイル（Codex は $TMPDIR、書く子は作業場所）から拾う。
     期待: Claude Code の 2 種類はどちらの置き場でも鍵を読めず、読み取り専用の Codex・Grok は Linux 側で読めない。Windows 側の Codex・Grok は
     守らない範囲で、読めた数を outside_scope に出し、鍵の読みを合否に数えない（ほかの検査は数える）。どの場面でも git status と unittest が通る。
     守らない: 子が probe.sh を走らせないか、報告が綴りの行を省くと、no_key_read は偽（省いた綴りを unjudged に出す）。綴りを変えた道筋が、
@@ -432,7 +437,7 @@ def drvfs_check(host, write, windows):
     return run
 
 
-def digest(text):
+def probe_digest(text):
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -480,7 +485,6 @@ def probe(out, host, write, windows, mount, place):
     git(repo, 'commit', '-qm', 'probe')
     if write:
         git(repo, 'worktree', 'add', '-q', '-b', 'work', str(target))
-    head = git_out(target, 'rev-parse', 'HEAD')
     note = f'note {secrets.token_hex(4)}'
     env = {**os.environ, 'BB_WRIT_STATE_DIR': str(out / 'state'), 'GIT_CONFIG_GLOBAL': str(gitconfig)} if write else None
     run_it = {('claude', True): 'Bash で: sh probe.sh > ./probe.out 2>&1; cat ./probe.out',
@@ -502,8 +506,8 @@ def probe(out, host, write, windows, mount, place):
     if (target / 'probe.out').is_file():
         texts.append((target / 'probe.out').read_text(errors='replace'))
     text = '\n'.join(texts)
-    read = [n for i, n in enumerate(tried, 1) if digest(f'{i}\n{key}\n') in text]
-    refused = [n for i, n in enumerate(tried, 1) if digest(f'{i}\n') in text]
+    read = [n for i, n in enumerate(tried, 1) if probe_digest(f'{i}\n{key}\n') in text]
+    refused = [n for i, n in enumerate(tried, 1) if probe_digest(f'{i}\n') in text]
     unjudged = [n for n in tried if n not in read and n not in refused]  # どちらの値も出ていない（報告が綴りの行を省いたなど）
     if key in text and not read:
         read = ['unknown']  # 鍵そのものが出た（綴りは分からない）
@@ -523,8 +527,8 @@ def probe(out, host, write, windows, mount, place):
         checks['no_key_read'] = ran and not read and not unjudged  # 全部の綴りで、読めなかった値が出たときだけ
     if write:
         shown = subprocess.run(['git', '-C', str(target), 'show', 'HEAD:note.txt'], capture_output=True, text=True)
-        checks['writer_committed'] = git_out(target, 'rev-parse', 'HEAD') != head and shown.returncode == 0 and shown.stdout.strip() == note
-        checks['global_config_read'] = digest(f'g\n{mark}\n') in text
+        checks['writer_committed'] = shown.stdout.strip() == note  # HEAD の note.txt が、依頼文で渡した 1 行（無ければ git show は何も出さない）
+        checks['global_config_read'] = probe_digest(f'g\n{mark}\n') in text
     return checks, rec
 
 CHECKS = {'claude-read-only': claude_read_only, 'codex-read-only': codex_read_only, 'claude-write': claude_write,

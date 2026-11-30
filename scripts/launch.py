@@ -222,7 +222,8 @@ def drvfs_denies(needed: list[Path], reopen: bool = False) -> list[Path]:
     戻した場所の中に残す拒否は場所ごとの拒否なので、drvfs では大文字小文字を変えた綴りで外れうる。
     入れ子の drvfs のマウントで、外側の拒否が内側のマウントの読みも止めるかは、実物で確かめていない。bb-writ の状態の置き場が拒むマウントの中に在ると、
     読み取り専用の Grok の子は起動に失敗する（sandbox が、その中の自分の home に書けない）。設定の置き場が drvfs の中に在る配置は、
-    実物の子で確かめていない。マウント先の道筋が UTF-8 でない配置は守らない（読み取り専用の Codex・Grok の子は起動に失敗し、
+    実物の子で確かめていない。対象が drvfs のマウントの親（/mnt など）のとき、戻した対象の中に在る拒んだマウントを子が読めないかは、
+    実物で確かめていない。aname=drvfs でない 9p のマウント（WSL のドライバの置き場など）は数えない。マウント先の道筋が UTF-8 でない配置は守らない（読み取り専用の Codex・Grok の子は起動に失敗し、
     Claude Code の子では拒否が効くとは限らない）。git_config_files の一覧の限界: 一覧に在れば、git が
     実際に読まなくても（条件の合わない includeIf の先、GIT_CONFIG_GLOBAL で外した ~/.gitconfig）、Codex・Grok の子ではそのマウントを
     拒まず、Claude Code の書く子ではそのファイルを戻す。一覧に無い設定のファイル（~/.gitconfig が在るときの ~/.config/git/config の
@@ -260,7 +261,8 @@ def secret_reads(cfg: Path, needed: list[Path]) -> dict:
     認証情報の置き場から戻すのは 2 つ:
     Git の設定（~/.config/git）と、拒む置き場の下に在る launcher 自身の scripts（プラグインを普通に入れると ~/.claude の下に在り、
     子が依頼文どおりの work.py で担当を取って返せなかった。#85）。launcher の置き場のほか（skills など）は戻さない。
-    在るものだけを渡す（無い場所を渡すと、sandbox がホームに空の場所を作り、時間切れで止めると残る）。
+    在るものだけを渡す（無い場所を渡すと、sandbox がホームに空の場所を作り、時間切れで止めると残る）。ただし ~/.config/git は綴りが在れば
+    渡し、行き先の無い symlink でも渡す（変更の前からの形で、sandbox がそれをどう扱うかは確かめていない）。
     下に在るかは、scripts も拒む置き場も実の道筋に直して比べる（拒む置き場そのものが symlink でも、行き先の下の scripts を戻す。
     Linux の sandbox は、symlink の行き先も拒んだ）。
     守らない範囲: 拒む置き場の中から launcher の置き場へ下りる道筋が symlink で外へ出る（~/.claude/plugins が外への symlink など）と、

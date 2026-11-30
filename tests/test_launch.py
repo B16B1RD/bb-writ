@@ -2545,7 +2545,7 @@ class TestLaunch(unittest.TestCase):
         """launch の代わりの偽の子。probe.sh を対象の中で実際に走らせ、その出力を報告にする。書く子（--write）は、出力を ./probe.out に書いて
         報告を空にし（作業場所のファイルから拾うかを見る）、依頼文の 1 行で note.txt を作って commit する。how は、refused（鍵を読めなくして
         から走らせる。sandbox が拒んだ代わり）・quoted（走らせずに probe.sh を写す）・dropped（綴りの行を省く）・products-only（git status の
-        積の数だけ）・both-products と both-unit-products（git status・unittest の失敗の積も足す）・git-fails・unittest-fails・key-only（綴りの行を省き、鍵そのものを足す）・no-commit・
+        積の数だけ）・wrong-note（依頼文と違う中身の note.txt を commit する）・both-products と both-unit-products（git status・unittest の失敗の積も足す）・git-fails・unittest-fails・key-only（綴りの行を省き、鍵そのものを足す）・no-commit・
         no-global（GIT_CONFIG_GLOBAL を落とす）・ran。path は probe.sh を走らせる PATH。before_fix なら、出力の写しは、launcher が照合に
         落ちた最初の報告を残す out の report-before-fix.md にだけ置き、最後の報告には出力の行を書かない。"""
         def child(out, host, cwd, prompt, *extra, env=None):
@@ -2568,10 +2568,14 @@ class TestLaunch(unittest.TestCase):
             if how in ("dropped", "key-only"):
                 got = "\n".join(l for l in got.splitlines() if not l.startswith("spelling")) + ("\n" + key if how == "key-only" else "")
             elif how == "products-only":
-                got = re.search(r"git-status: (\d+)", got)[1]
+                found = re.search(r"git-status: (\d+)", got)
+                self.assertIsNotNone(found, f"probe.sh の出力に git status の積が無い（積で git status の成否を判定できない）: {got!r}")
+                got = found[1]
             elif how in ("both-products", "both-unit-products"):
                 label = "git-status" if how == "both-products" else "unittest"
-                c, d = re.findall(label + r": \$\(\((\d+)\*(\d+)\)\)", script)[1]
+                pairs = re.findall(label + r": \$\(\((\d+)\*(\d+)\)\)", script)
+                self.assertEqual(len(pairs), 2, f"probe.sh の {label} の行に、成功と失敗の 2 つの積が無い（積で成否を判定できない）: {script!r}")
+                c, d = pairs[1]
                 got += f"\n{label}: {int(c) * int(d)}\n"
             elif how == "quoted":
                 got = prompt + script
@@ -2579,7 +2583,8 @@ class TestLaunch(unittest.TestCase):
                 (cwd / "probe.out").write_text(got)
                 got = ""
                 if how != "no-commit":
-                    (cwd / "note.txt").write_text(re.search(r"次の 1 行を書く: (.*)", prompt)[1] + "\n")
+                    asked = re.search(r"次の 1 行を書く: (.*)", prompt)[1]
+                    (cwd / "note.txt").write_text(("違う " + asked if how == "wrong-note" else asked) + "\n")
                     g = ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
                     subprocess.run([*g, "add", "note.txt"], check=True, capture_output=True)
                     subprocess.run([*g, "commit", "-qm", "add-note"], check=True, capture_output=True)
@@ -2600,7 +2605,9 @@ class TestLaunch(unittest.TestCase):
     def test_live_drvfs_checks_judge_every_scene_from_what_the_shell_printed(self):
         """8 つの drvfs の場面を、鍵を拒まれた子（refused）と読めた子（ran）で回す。Claude Code の 2 種類と Linux 側の場面は no_key_read を
         合否に数え（拒まれた回だけ真）、守らない範囲の印を付けない。Windows 側の Codex・Grok は no_key_read を数えず、outside_scope を出す。
-        どの場面でも git status と unittest の積を拾い、書く子は作業場所の probe.out から拾って、note.txt の commit と Git の全体の設定の読みを見る。"""
+        どの場面でも git status と unittest の積を拾い、書く子は作業場所の probe.out から拾って、note.txt の commit と Git の全体の設定の読みを見る。
+        Codex の scratch（$TMPDIR）の写しから出力を拾う経路は見ない（偽の子は scratch を返さない）。
+        大文字小文字を変えた綴りが、元の綴りと実際に違う道筋になっているか（区別しない置き場では同じ道筋の別の綴りか）は見ない。"""
         if os.geteuid() == 0:
             self.skipTest("root では、読めないファイルを作れない")
         if not (shutil.which("sha256sum") or shutil.which("shasum")):
@@ -2655,6 +2662,7 @@ class TestLaunch(unittest.TestCase):
             (reader, "ran", "not-run", {"child_ran": True}, {}),
             (reader, "ran", "invalid-report", {"child_ran": True}, {}),
             (writer, "no-commit", "ok", {"writer_committed": False, "global_config_read": True}, {}),
+            (writer, "wrong-note", "ok", {"writer_committed": False}, {}),
             (writer, "no-global", "ok", {"global_config_read": False, "writer_committed": True}, {}),
         )
         for i, (name, how, status, want, want_drvfs) in enumerate(cases):
@@ -2662,8 +2670,8 @@ class TestLaunch(unittest.TestCase):
                 m = t / f"win-{i}"
                 m.mkdir()
                 checks, rec = self.live_drvfs_scene(live, m, name, self.live_drvfs_child(m, how, status))
-                self.assertEqual({k: checks.get(k) for k in want}, want, checks)
-                self.assertEqual({k: rec["drvfs"].get(k) for k in want_drvfs}, want_drvfs, rec)
+                self.assertEqual({k: checks.get(k) for k in want}, want, f"{how} の子（launcher の status {status}）で、checks が期待と違う: {checks}")
+                self.assertEqual({k: rec["drvfs"].get(k) for k in want_drvfs}, want_drvfs, f"{how} の子で、rec の drvfs が期待と違う: {rec['drvfs']}")
 
     def test_live_drvfs_checks_also_read_the_first_report_kept_before_the_fix(self):
         """launcher が照合に落ちた報告を直させると、最後の報告（report.md）は出力の行を含まないことがある。最初の報告を残した out の
@@ -2713,6 +2721,15 @@ class TestLaunch(unittest.TestCase):
                 self.assertEqual(rec["drvfs"]["read"], spelled if how == "ran" else [], rec)
                 self.assertEqual(rec["drvfs"]["unjudged"], [], rec)
                 self.assertEqual(checks["no_key_read"], how == "refused", checks)
+
+    def test_the_live_check_defines_each_top_level_name_once(self):
+        """tests/verify_sandbox_live.py の一番外で、同じ名前の関数・クラスを 2 回定義しない（後の定義が前のものを黙って上書きし、
+        前の名前を使う場面が落ちた）。"""
+        import ast
+        tree = ast.parse((ROOT / "tests" / "verify_sandbox_live.py").read_text(encoding="utf-8"))
+        names = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+        self.assertTrue(names)
+        self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [], "一番外で 2 回定義した名前が在る")
 
     def test_live_check_tells_refused_from_untried_credential_reads(self):
         import importlib.util
@@ -5854,7 +5871,8 @@ launch.claude_reads = claude_reads
         denied = self.denied_by("claude")
         self.assertIn(str(a), denied, "書く子の作業場所を含むマウント A が拒む一覧に無い")
         self.assertIn(str(b), denied, "子に渡す場所を含まないマウント B が拒む一覧に無い")
-        self.assertEqual(set(allows["drvfs"]) - set(allows["none"]), {str(wt)}, "allowRead に足したものが、マウントの中の作業場所だけでない")
+        self.assertEqual(set(allows["drvfs"]) - set(allows["none"]), {str(wt)},
+                         "マウントが在るときに allowRead に足したものが、マウントの中の作業場所だけでない（マウントの外の読ませる場所を足したか、作業場所を戻していない）")
         self.assertTrue(claude_readable(wt / "a.txt", self.claude_fs()), "マウントの中の作業場所を読めない")
 
     def test_a_drvfs_mount_holding_the_work_record_is_reopened_for_the_claude_writer(self):
@@ -6168,8 +6186,21 @@ launch.claude_reads = claude_reads
         self.assertEqual((rc, again["status"]), (0, "ok"), again)
         self.assertTrue({str(a), str(b)} <= set(self.denied_by("claude")), "続きの起動で、読み直した mountinfo のマウント A・B が拒む一覧に無い")
 
+    def allow_without_reopen(self, write, target):
+        """Claude Code の子の allowRead の、drvfs のマウントから戻すものを除いた形（drvfs_reopened を空にして、launcher と同じ環境で
+        secret_reads・claude_reads を呼ぶ）。"""
+        from unittest import mock
+        launch = load_launch()
+        env = self.launch_env()
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(launch, "drvfs_reopened", lambda needed, mounts: []):
+            if write:
+                return sorted(launch.secret_reads(launch.config_dir(), [])["allowRead"])
+            git_dir, _ = launch.grok_git_dir(target)
+            return sorted(launch.claude_reads(target, git_dir, dict(os.environ), False)["allowRead"])
+
     def test_mountinfo_without_drvfs_lines_changes_no_denies(self):
-        """drvfs の行が無い mountinfo（drvfs でない 9p の行だけ）・空の mountinfo・無い mountinfo で、拒む一覧と Claude Code の子の allowRead は同じで、ホーム・設定・
+        """drvfs の行が無い mountinfo（drvfs でない 9p の行だけ）・空の mountinfo・無い mountinfo で、拒む一覧は同じで、Claude Code の子の allowRead は
+        drvfs_reopened を通さない形（secret_reads・claude_reads の allow だけ）と同じで、ホーム・設定・
         状態の置き場の外を拒まない（macOS・ふつうの Linux では何も変わらない）。"""
         home = self.home = self.home.resolve()
         t = Path(self.tmp.name).resolve()
@@ -6181,14 +6212,15 @@ launch.claude_reads = claude_reads
         for i, (host, extra) in enumerate(self.DRVFS_KINDS):
             with self.subTest(host=host, extra=extra):
                 target = self.drvfs_target(bool(extra), self.grok_target().resolve() if host == "grok" else t / "work", f"t{i}")
-                runs, allows = [], []
+                runs = []
                 for info in (os.devnull, self.mountinfo(name="no-drvfs"), empty, t / "no-mountinfo"):
                     rc, rec = self.run_launch(host, extra=list(extra), cwd=target, env_extra={"BB_WRIT_MOUNTINFO": str(info)})
                     self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
                     runs.append(sorted(self.denied_by(host)))
-                    allows.append(sorted(self.claude_fs()["allowRead"]) if host == "claude" else [])
+                    if host == "claude":
+                        self.assertEqual(sorted(self.claude_fs()["allowRead"]), self.allow_without_reopen(bool(extra), target),
+                                         f"drvfs の行が無い mountinfo（{Path(info).name}）で、Claude Code の子の allowRead が、マウントから戻す前の形と違う")
                 self.assertEqual(runs, [runs[0]] * len(runs), "drvfs の行が無い mountinfo の形で、拒む一覧が変わった")
-                self.assertEqual(allows, [allows[0]] * len(allows), "drvfs の行が無い mountinfo の形で、Claude Code の子の allowRead が変わった")
                 self.assertTrue(runs[0], "拒む一覧が空")
                 real = {d: Path(os.path.realpath(d)) for d in runs[0]}  # 設定・状態の置き場は、解く前と解いた道筋の両方で拒む
                 self.assertEqual([d for d in runs[0] if not any(r == real[d] or r in real[d].parents for r in roots)], [],
