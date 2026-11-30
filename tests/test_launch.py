@@ -8470,6 +8470,7 @@ launch.claude_reads = claude_reads
         self.assertFalse((out / "record.json").exists())
         self.assertFalse(self.args_file.exists())
 
+    # 守らない範囲: chmod が効かない置き場（drvfs など）と、root でない CAP_DAC_OVERRIDE を持つ環境では、消せてしまい落ちる（$TMPDIR が通常の置き場の前提）
     @unittest.skipIf(os.geteuid() == 0, "root は権限を外したディレクトリの中も消せる")
     def test_a_retry_says_when_the_rejected_record_cannot_be_cleared(self):
         # 拒んだ記録だけの --out を消せなければ、その理由で拒み、在った記録は残す（新しい記録は書かない）
