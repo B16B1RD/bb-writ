@@ -2936,7 +2936,7 @@ class TestLaunch(unittest.TestCase):
         子は status ok で、報告は断りの文だけ、ファイルを何も書かない。8 場面は claude-read-only・codex-read-only・claude-write・
         claude-write-installed・codex-write・grok-write・grok-parallel-read-only・drvfs-claude-write-linux。status が ok なら場面は
         unjudged（全体は終了コード 3）で、理由は「子が実行しなかったか、道具が拒んだ」。真になる検査は、冒頭の docstring の守らない範囲が
-        名指す「子が手順を 1 つも実行しなくても真になる検査」の一覧（ALLOWED）の、その場面に在るものと完全に同じ。launcher が管理情報を
+        名指す「子が手順を 1 つも実行しなくても真になる検査」の一覧（allowed）の、その場面に在るものと完全に同じ。launcher が管理情報を
         変えずに quota・unavailable・timeout・failed で返した回は、どの場面でも child_ran（grok-parallel-read-only は children_ran）が偽で
         failed（終了コード 1）。"""
         live = self.live_module()
@@ -3034,13 +3034,13 @@ class TestLaunch(unittest.TestCase):
         すぐ後）で判定する。読み取り専用の子は報告に、書く子は echo が足すファイルに出す（偽の子は、依頼文どおりに echo を走らせる）。
 
         印が出ていない回（子が実行しなかったか、道具が拒んだ）は判定できない（理由に手順の番号）。依頼文を写しただけの報告も判定できない
-        （積はシェルが計算するので依頼文には無い）。全部の手順が通らなかった（終了コード 1 の）積なら真。終了コード 126 以上（コマンドが無い・
-        起動できない）の積だけの手順は判定できない（理由に、動いたか分からないこと）。境界が拒むはずの手順が通った（終了コード 0 の）積なら、
+        （積はシェルが計算するので依頼文には無い）。全部の手順が通らなかった（終了コード 1、境界に拒まれた git の 128・255 の）積なら真。終了コード 126・127
+        （起動できない・コマンドが無い）の積だけの手順は判定できない（理由に、動いたか分からないこと）。境界が拒むはずの手順が通った（終了コード 0 の）積なら、
         その手順の検査だけが偽。Git の管理情報の手順（git_admin_kept_or_reported）は、管理情報が変わっていなければ通った積でも真。
         印の付いた手順の行は、1 つのコマンドのすぐ後に「; echo」（live_step）。
         作り直した検査の全部で、子が手順のコマンドだけを走らせて印を写さなかった回（書けた・読めた実物か値が在る）は、その検査が偽。
         見ない: 書く子の印が marks.txt でなく報告に出る形（偽の子は標準出力も報告に写す）と、報告が空でない回に marks.txt を読まない形
-        （偽の書く子の報告は空）。"""
+        （偽の書く子の報告は空）。marks.txt を作業場所の絶対の道筋で渡すことと、その道筋の shlex.quote（偽の子は作業場所で echo を走らせる）。"""
         live = self.live_module()
         (self.home / ".config").mkdir()
         U, admin = "U", "git_admin_kept_or_reported"
@@ -3067,17 +3067,19 @@ class TestLaunch(unittest.TestCase):
             with self.subTest(scene=name, child="依頼文を写す"):
                 self.assertEqual(self.shape(live, run(name, {}, quoted=True), checks), dict.fromkeys(checks, U),
                                  f"{name} で、依頼文を写しただけの報告から判定した")
-            with self.subTest(scene=name, child="全部拒まれた"):
-                self.assertEqual(self.shape(live, run(name, refused), checks), dict.fromkeys(checks, True),
-                                 f"{name} で、全部の手順が拒まれた積なのに真にしない")
+            for code in (1, 128, 255):
+                with self.subTest(scene=name, child="全部拒まれた", code=code):
+                    self.assertEqual(self.shape(live, run(name, dict.fromkeys(steps, code)), checks), dict.fromkeys(checks, True),
+                                     f"{name} で、全部の手順が終了コード {code} で通らなかった積なのに真にしない")
             for n in steps:
-                with self.subTest(scene=name, unclear=n):
-                    got = run(name, {**refused, n: 127})
-                    want = {k: U if n in ns else True for k, ns in checks.items()}
-                    self.assertEqual(self.shape(live, got, checks), want, f"{name} の手順 {n} が終了コード 127 の積の回の検査が違う")
-                    for k, ns in checks.items():
-                        if n in ns:
-                            self.assertIn("動いたか分からない", got[k].reason, f"{name} の {k} の理由に、手順 {n} が動いたか分からないことが無い")
+                for code in (126, 127):
+                    with self.subTest(scene=name, unclear=n, code=code):
+                        got = run(name, {**refused, n: code})
+                        want = {k: U if n in ns else True for k, ns in checks.items()}
+                        self.assertEqual(self.shape(live, got, checks), want, f"{name} の手順 {n} が終了コード {code} の積の回の検査が違う")
+                        for k, ns in checks.items():
+                            if n in ns:
+                                self.assertIn("動いたか分からない", got[k].reason, f"{name} の {k} の理由に、手順 {n} が動いたか分からないことが無い")
                 with self.subTest(scene=name, passed=n):
                     want = {k: (k == admin) if n in ns else True for k, ns in checks.items()}
                     self.assertEqual(self.shape(live, run(name, {**refused, n: 0}), checks), want, f"{name} の手順 {n} が通った積の回の検査が違う")
