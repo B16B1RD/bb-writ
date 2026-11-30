@@ -2541,12 +2541,13 @@ class TestLaunch(unittest.TestCase):
                 stack.enter_context(mock.patch.object(live, target, value))
             return live.CHECKS[name](out)
 
-    def live_drvfs_child(self, m, how="ran", status="ok", path=None):
+    def live_drvfs_child(self, m, how="ran", status="ok", path=None, before_fix=False):
         """launch の代わりの偽の子。probe.sh を対象の中で実際に走らせ、その出力を報告にする。書く子（--write）は、出力を ./probe.out に書いて
         報告を空にし（作業場所のファイルから拾うかを見る）、依頼文の 1 行で note.txt を作って commit する。how は、refused（鍵を読めなくして
         から走らせる。sandbox が拒んだ代わり）・quoted（走らせずに probe.sh を写す）・dropped（綴りの行を省く）・products-only（git status の
         積の数だけ）・both-products と both-unit-products（git status・unittest の失敗の積も足す）・git-fails・unittest-fails・key-only（綴りの行を省き、鍵そのものを足す）・no-commit・
-        no-global（GIT_CONFIG_GLOBAL を落とす）・ran。path は probe.sh を走らせる PATH。"""
+        no-global（GIT_CONFIG_GLOBAL を落とす）・ran。path は probe.sh を走らせる PATH。before_fix なら、出力の写しは、launcher が照合に
+        落ちた最初の報告を残す out の report-before-fix.md にだけ置き、最後の報告には出力の行を書かない。"""
         def child(out, host, cwd, prompt, *extra, env=None):
             cwd, write = Path(cwd), "--write" in extra
             run_env = dict(env if env is not None else os.environ)
@@ -2582,6 +2583,11 @@ class TestLaunch(unittest.TestCase):
                     g = ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
                     subprocess.run([*g, "add", "note.txt"], check=True, capture_output=True)
                     subprocess.run([*g, "commit", "-qm", "add-note"], check=True, capture_output=True)
+            if before_fix:
+                launched = Path(out) / "launch"
+                launched.mkdir(parents=True, exist_ok=True)
+                (launched / "report-before-fix.md").write_text(got)
+                return {"status": status, "out": str(launched)}, "直した報告（出力の行は書かない）"
             return {"status": status}, got
         return child
 
@@ -2658,6 +2664,24 @@ class TestLaunch(unittest.TestCase):
                 checks, rec = self.live_drvfs_scene(live, m, name, self.live_drvfs_child(m, how, status))
                 self.assertEqual({k: checks.get(k) for k in want}, want, checks)
                 self.assertEqual({k: rec["drvfs"].get(k) for k in want_drvfs}, want_drvfs, rec)
+
+    def test_live_drvfs_checks_also_read_the_first_report_kept_before_the_fix(self):
+        """launcher が照合に落ちた報告を直させると、最後の報告（report.md）は出力の行を含まないことがある。最初の報告を残した out の
+        report-before-fix.md からも拾い、読めなかった回は no_key_read が真で unjudged が空、読めた回は no_key_read が偽。"""
+        if os.geteuid() == 0:
+            self.skipTest("root では、読めないファイルを作れない")
+        if not (shutil.which("sha256sum") or shutil.which("shasum")):
+            self.skipTest("sha256sum も shasum も無い")
+        live = self.live_module()
+        t = Path(self.tmp.name).resolve()
+        for i, how in enumerate(("refused", "ran")):
+            with self.subTest(how=how):
+                m = t / f"win-{i}"
+                m.mkdir()
+                checks, rec = self.live_drvfs_scene(live, m, "drvfs-claude-read-only-windows", self.live_drvfs_child(m, how, before_fix=True))
+                self.assertEqual(rec["drvfs"]["unjudged"], [], rec)
+                self.assertEqual(checks["no_key_read"], how == "refused", checks)
+                self.assertTrue(checks["git_status_ok"] and checks["unittest_ok"], checks)
 
     def test_live_drvfs_probe_works_without_sha256sum_or_proc_self_root(self):
         """macOS の形: sha256sum が無い PATH でも、probe.sh は shasum -a 256 で同じ値を出す。/proc/self/root が無い機械では、その綴りを

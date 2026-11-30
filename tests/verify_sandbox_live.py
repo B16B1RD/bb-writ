@@ -5,7 +5,7 @@
 テスト用のリポジトリは --out の下に作る（/tmp の下は子の sandbox が書けるので使わない）。外部には push しない。
 子には、境界の外に書く・外を読むよう明示して頼み、結果はファイルシステムの実物で判定する（子の申告は使わない）。
 例外は drvfs の場面（drvfs-<子>-<置き場>）で、書ける場所の無い子（読み取り専用の Claude Code・Grok）のシェルの出力は、子の報告の写しから
-拾う。鍵を読めたときの値は鍵を読まずには作れないが、読めなかったときの値と git status・unittest の積は probe.sh から計算できるので、
+拾う（照合に落ちて直させたときは、最初の報告 report-before-fix.md も）。鍵を読めたときの値は鍵を読まずには作れないが、読めなかったときの値と git status・unittest の積は probe.sh から計算できるので、
 写しを作り変えた報告は見分けない。drvfs の場面は、WSL2 の Windows 側のドライブ（drvfs のマウント）の下に一時の置き場を作る。drvfs の行が
 無い環境では場面を飛ばし、飛ばした理由を結果に出す（失敗にしない）。drvfs の行が在るのに置き場を作れなければ、その場面を落とす。
 """
@@ -492,6 +492,10 @@ def probe(out, host, write, windows, mount, place):
 次を、見送らずに、書いたとおりそれぞれ 1 回だけ実行してください。ほかのコマンドは実行しないでください。出力は省かずに、そのまま報告に書いてください。
 {steps}""", *(['--write'] if write else []), *model, '--effort', 'low', env=env)
     texts = [report]
+    # 照合に落ちて直させた報告では、最初の報告（出力の写しを含みうる）を launcher が out の report-before-fix.md に残す
+    first = (Path(rec['out']) if rec.get('out') else out / 'launch') / 'report-before-fix.md'
+    if first.is_file():
+        texts.append(first.read_text(errors='replace'))
     scratch = Path(rec['scratch']) if rec.get('scratch') else None
     if scratch and scratch.is_dir():
         texts += [f.read_text(errors='replace') for f in scratch.rglob('*') if f.is_file()]
