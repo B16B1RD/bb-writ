@@ -159,9 +159,17 @@ def secret_env(env: dict) -> dict:
 # 親の GIT_* のうち GIT_CONFIG_GLOBAL だけは渡す。利用者が付け替えたそのファイルが利用者の Git の全体の設定で、launcher の git も
 # それで動き、git_config_files が子に読ませる設定もそれで決まる（渡さないと、子の git は読ませていない ~/.gitconfig に戻る。#107）。
 # 相対・~ で始まる値もそのまま渡す（利用者の git も、その作業ディレクトリから同じに解く。子の作業ディレクトリは対象なので、対象の中の
-# 同じ道筋のファイルが子の全体の設定になりうる）
+# 同じ道筋のファイルが子の全体の設定になりうる）。
+# XDG_CONFIG_HOME は渡さない。子の拒否と戻しはどれも ~/.config を前提にしている（SECRET_PLACES の .config、戻す ~/.config/git、
+# 拒む ~/.config/git/credentials）ので、渡すと gh の設定（$XDG_CONFIG_HOME/gh）と git の credential store
+# （$XDG_CONFIG_HOME/git/credentials）の探し先が拒否の外へ移る。子の git は ~/.config/git/config を読み、git_config_files もそれを数える（#110）
 READ_ONLY_ENV = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR",
                  "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "GIT_CONFIG_GLOBAL"}
+
+
+def read_only_env(env: dict) -> dict:
+    """読み取り専用の子に渡す環境: READ_ONLY_ENV と、名前が _PROXY で終わる（大文字小文字を問わない）ものと LC_ で始まるもの。"""
+    return {k: v for k, v in env.items() if k in READ_ONLY_ENV or k.upper().endswith("_PROXY") or k.startswith("LC_")}
 
 
 def outs_of_place(cwd: Path) -> list[Path]:
@@ -229,10 +237,10 @@ def drvfs_denies(needed: list[Path], reopen: bool = False) -> list[Path]:
     読み取り専用の Grok の子は起動に失敗する（sandbox が、その中の自分の home に書けない）。設定の置き場が drvfs の中に在る配置は、
     実物の子で確かめていない。対象が drvfs のマウントの親（/mnt など）のとき、戻した対象の中に在る拒んだマウントを子が読めないかは、
     実物で確かめていない。aname=drvfs でない 9p のマウント（WSL のドライバの置き場など）は数えない。マウント先の道筋が UTF-8 でない配置は守らない（読み取り専用の Codex・Grok の子は起動に失敗し、
-    Claude Code の子では拒否が効くとは限らない）。git_config_files の一覧の限界: 一覧に在れば、git が
+    Claude Code の子では拒否が効くとは限らない）。git_config_files の一覧（その子に渡す環境で数える）の限界: 一覧に在れば、git が
     実際に読まなくても（条件の合わない includeIf の先、GIT_CONFIG_GLOBAL が相対の値のときに launcher の作業ディレクトリから解いた
     ファイルの include の先）、Codex・Grok の子ではそのマウントを拒まず、Claude Code の書く子ではそのファイルを戻す。一覧に無い設定の
-    ファイル（~/.gitconfig が在るときの ~/.config/git/config の include の先、対象の .git/config の include の先、相対の値の
+    ファイル（対象の .git/config の include の先、相対の値の
     GIT_CONFIG_GLOBAL を子の作業ディレクトリから解いたファイルなど）が拒むマウントの中なら、子の git は読めない。読み取り専用の Claude Code の子は、
     claude_reads が戻す設定のファイルだけを数える。"""
     # BB_WRIT_MOUNTINFO はテストだけが使う（テストを、動かす機械のマウントから切り離す）。呼ぶたびに読む
@@ -260,10 +268,11 @@ def fold_into(denies: list[Path], mounts: list[Path], reopened: list[Path] = ())
     return [d for d in denies if not folded(d)]
 
 
-def secret_reads(cfg: Path, needed: list[Path]) -> dict:
+def secret_reads(cfg: Path, needed: list[Path], env: dict) -> dict:
     """書く子の Bash に読ませない認証情報の置き場（専用ログインの置き場は ~/.config の外にも置ける）と、drvfs のマウント（drvfs_denies。
     needed（子に読ませる場所）・戻す場所・在る Git の全体の設定のファイルを中に含むマウントも丸ごと拒み、そのうちマウントの中に在るものを
     実の道筋で allowRead に戻す。マウントの外に在るものは足さない。その中に入るほかの拒否は、戻した場所の中のものを除いて畳む）。
+    Git の全体の設定のファイルは、env（書く子の環境。親の XDG_CONFIG_HOME も渡る）で数える。
     認証情報の置き場から戻すのは 2 つ:
     Git の設定（~/.config/git）と、拒む置き場の下に在る launcher 自身の scripts（プラグインを普通に入れると ~/.claude の下に在り、
     子が依頼文どおりの work.py で担当を取って返せなかった。#85）。launcher の置き場のほか（skills など）は戻さない。
@@ -278,21 +287,24 @@ def secret_reads(cfg: Path, needed: list[Path]) -> dict:
     deny = [Path.home() / p for p in SECRET_PLACES if os.path.lexists(Path.home() / p)] + [cfg]
     scripts = Path(__file__).resolve().parent
     allow = ([git] if os.path.lexists(git) else []) + ([scripts] if any(Path(os.path.realpath(p)) in scripts.parents for p in deny) else [])
-    # 子の git が読む全体の設定のファイル（在るものだけ）も、拒むマウントの中に在れば戻す（マウントの外のものは allowRead に足さない）
-    reads = [*needed, *allow, *(f for f in git_config_files() if f.is_file())]
+    # 子の git が読む全体の設定のファイル（在るものだけ。env は書く子の環境）も、拒むマウントの中に在れば戻す（マウントの外のものは allowRead に足さない）
+    reads = [*needed, *allow, *(f for f in git_config_files(env) if f.is_file())]
     mounts = drvfs_denies(reads, reopen=True)
     back = drvfs_reopened(reads, mounts)
     deny = fold_into([*deny, *mounts], mounts, back)  # 入れ子のマウントも外側のマウントに畳む。戻した場所の中の拒否は残す
     return {"denyRead": [str(p) for p in deny], "allowRead": list(dict.fromkeys(str(p) for p in [*allow, *back]))}
 
 
-def git_config_files() -> set[Path]:
-    """読ませる Git の全体の設定のファイル: 子の git が読む全体の設定（読み取り専用の子にも launcher の GIT_CONFIG_GLOBAL を渡す。
-    READ_ONLY_ENV）と、include.path・includeIf.*.path が指すもの（入れ子の include も。相対の道筋は、それを書いたファイルの置き場から）。
-    全体の設定は、環境に GIT_CONFIG_GLOBAL が無ければ ~/.gitconfig、在れば、その値が絶対の道筋のときだけその道筋（/dev/null も入る。
-    中身の無い特殊ファイルで、読ませる場所に入っても子に届くものは無い）。
-    在れば（空でも /dev/null でも）git は ~/.gitconfig を読まないので、~/.gitconfig は入れない。git は値の ~ を展開せず、相対の値は git の
-    プロセスの作業ディレクトリから解く（launcher と子で違う）ので、空・相対・~ で始まる値は、ファイルとして数えない。
+def git_config_files(env: dict) -> set[Path]:
+    """読ませる Git の全体の設定のファイル: env（子に渡す環境）で動く子の git が読む全体の設定と、include.path・includeIf.*.path が
+    指すもの（入れ子の include も。相対の道筋は、それを書いたファイルの置き場から）。
+    全体の設定は、env に GIT_CONFIG_GLOBAL が無ければ $XDG_CONFIG_HOME/git/config（env の XDG_CONFIG_HOME が空でなければそれ、無いか
+    空なら $HOME/.config。HOME も env のもの）と $HOME/.gitconfig の 2 つ（git は両方を読む。env に HOME が無ければ $HOME の側は無い）、
+    在れば、その値が絶対の道筋のときだけその道筋（/dev/null も入る。中身の無い特殊ファイルで、読ませる場所に入っても子に届くものは無い）。
+    在れば（空でも /dev/null でも）git は ~/.gitconfig も $XDG_CONFIG_HOME/git/config も読まないので、どちらも入れない。git は値の ~ を
+    展開せず、相対の値は git のプロセスの作業ディレクトリから解く（launcher と子で違う）ので、空・相対・~ で始まる値は、ファイルとして
+    数えない。include の列挙は、全体の設定を 1 つずつ GIT_CONFIG_GLOBAL に置いた env で git を流して行う（git config --global は、
+    ~/.gitconfig が在ると $XDG_CONFIG_HOME/git/config を読まない。在らない全体の設定は流さない）。
     守らない範囲: includeIf の条件（gitdir: など）は launcher の作業ディレクトリで評価するので、対象でだけ合う条件の先の入れ子は拾わない
     （子の git がその設定を読めないだけ）。GIT_CONFIG_GLOBAL が相対・~ で始まる値のとき、include の列挙は launcher の作業ディレクトリから
     解いたファイルを読み、その include の先を一覧に入れる（子の git が同じファイルを読むとは限らない）。GIT_CONFIG_GLOBAL が在るとき、git は
@@ -300,26 +312,30 @@ def git_config_files() -> set[Path]:
     中の config は、子の git が使わなくても読める）。付け替えた先が子に読ませない場所に在ると、一覧には入るが子は読めず、子の git は
     全体の設定なしで動く（拒む置き場を Git の設定のファイルより優先する。include の先が ~/.ssh に在るときと同じ）: ~/.config/git の外の
     認証情報の置き場（~/.config の下など）と bb-writ の設定の置き場は、読み取り専用の子も Claude Code の書く子（前から）も読めず、
-    ホームの下の symlink を通る道筋と bb-writ の状態の置き場は、読み取り専用の Claude Code の子が読めない。XDG_CONFIG_HOME は子に渡さないので、
-    ~/.gitconfig が無く XDG_CONFIG_HOME を付け替えた構成では、include の列挙は $XDG_CONFIG_HOME/git/config を読み、子の git は
-    ~/.config/git/config を読む（一覧と子の git が読むものがずれる。直していない）。"""
-    g = os.environ.get("GIT_CONFIG_GLOBAL")
-    if g is None:
-        files = {Path.home() / ".gitconfig"}
+    ホームの下の symlink を通る道筋と bb-writ の状態の置き場は、読み取り専用の Claude Code の子が読めない。読み取り専用の子には
+    XDG_CONFIG_HOME を渡さない（READ_ONLY_ENV）ので、その子の git は、利用者が付け替えた $XDG_CONFIG_HOME/git/config を使わず
+    ~/.config/git/config を読む（前からの振る舞い。一覧もそれに合わせる）。"""
+    g = env.get("GIT_CONFIG_GLOBAL")
+    if g is not None:
+        files, sources = ({Path(g)} if os.path.isabs(g) else set()), [g]
     else:
-        files = {Path(g)} if os.path.isabs(g) else set()
-    try:  # --null は鍵と値を改行と NUL で区切る（includeIf の条件に空白があっても割れない）。--show-origin は書いたファイル
-        out = subprocess.run(["git", "config", "--global", "--includes", "--show-origin", "--null", "--get-regexp", r"^include(if\..*)?\.path$"],
-                             capture_output=True, text=True, timeout=GIT_TIMEOUT).stdout
-    except (OSError, subprocess.SubprocessError):
-        out = ""
-    parts = out.split("\0")
-    for origin, entry in zip(parts[0::2], parts[1::2]):
-        value = entry.split("\n", 1)[1] if "\n" in entry else ""
-        if not origin.startswith("file:") or not value.strip():
-            continue
-        q = Path(os.path.expanduser(value.strip()))
-        files.add(q if q.is_absolute() else Path(origin[5:]).parent / q)
+        home, xdg = env.get("HOME"), env.get("XDG_CONFIG_HOME")
+        files = {Path(xdg or Path(home) / ".config") / "git" / "config"} if xdg or home else set()
+        files |= {Path(home) / ".gitconfig"} if home else set()
+        sources = [str(f) for f in files if f.is_file()]
+    for source in sources:
+        try:  # --null は鍵と値を改行と NUL で区切る（includeIf の条件に空白があっても割れない）。--show-origin は書いたファイル
+            out = subprocess.run(["git", "config", "--global", "--includes", "--show-origin", "--null", "--get-regexp", r"^include(if\..*)?\.path$"],
+                                 capture_output=True, text=True, timeout=GIT_TIMEOUT, env={**env, "GIT_CONFIG_GLOBAL": source}).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        parts = out.split("\0")
+        for origin, entry in zip(parts[0::2], parts[1::2]):
+            value = entry.split("\n", 1)[1] if "\n" in entry else ""
+            if not origin.startswith("file:") or not value.strip():
+                continue
+            q = Path(os.path.expanduser(value.strip()))
+            files.add(q if q.is_absolute() else Path(origin[5:]).parent / q)
     return files
 
 
@@ -340,13 +356,13 @@ def read_only_secrets() -> list[Path]:
     return out
 
 
-def home_dotfiles() -> list[Path]:
+def home_dotfiles(env: dict) -> list[Path]:
     """ホーム直下の、ディレクトリでないドットの場所（.npmrc・.pypirc・.bash_history・.env.keys・.claude.json など。一覧は完成しない）。
-    Git の設定のファイルと、行き先がホームの外の symlink（~/.bash_history -> /dev/null、~/.hosts -> /etc/hosts など。拒むと行き先を拒む
-    ことになる）は除く。読み取り専用の Codex・Grok の子に 1 つずつ拒む（Claude Code の子はホームを丸ごと拒む）。symlink は行き先を拒むので、
+    Git の設定のファイル（env〔子に渡す環境〕で動く子の git が読むもの。git_config_files）と、行き先がホームの外の symlink
+    （~/.bash_history -> /dev/null、~/.hosts -> /etc/hosts など。拒むと行き先を拒むことになる）は除く。読み取り専用の Codex・Grok の子に 1 つずつ拒む（Claude Code の子はホームを丸ごと拒む）。symlink は行き先を拒むので、
     対象の中のファイルを指すもの（dotfiles のリポジトリを指す ~/.bashrc など）は、対象の中のそのファイルも子から読めなくなる（守らない）。
     行き先がホームの外のものは拒まない（ホームの外は守らない範囲。drvfs のマウントの拒否は drvfs_denies）。"""
-    keep = git_config_files()
+    keep = git_config_files(env)
     keep |= {Path(os.path.realpath(f)) for f in keep}  # symlink の ~/.gitconfig の行き先も Git の設定（Codex・Grok の子の git が読む）
     try:
         entries = sorted(Path.home().iterdir())
@@ -359,6 +375,7 @@ def home_dotfiles() -> list[Path]:
 
 def claude_reads(cwd: Path, git_dir: Path | None, env: dict, audit: bool) -> dict:
     """読み取り専用の Claude Code の子の Bash の読み。ホームを丸ごと拒み、道具の置き場と対象を戻し、戻した中の認証情報を拒む（#38）。
+    env は子に渡す環境（read_only_env）で、PATH の道具の置き場と Git の設定のファイル（git_config_files）をそれで決める。
     - 戻す: ドットで始まるディレクトリのうち認証情報の一覧に無いもの、PATH のうちホームの下のディレクトリ（bin はその親。
       親がホームなら bin だけ）、Git の設定のファイル（通常のファイルだけ）と ~/.config/git、対象と Git の共通ディレクトリ、監査役なら
       作業の記録・その場所で立てた子の out・bb-writ のスキル。対象と記録のほかは、道筋が symlink も .. も通らないもの（realpath と
@@ -394,7 +411,7 @@ def claude_reads(cwd: Path, git_dir: Path | None, env: dict, audit: bool) -> dic
         q = Path(d)
         if q.is_absolute() and home in q.parents and q.is_dir():
             tools.append(q.parent if q.name == "bin" and q.parent != home else q)
-    gits = [f for f in git_config_files() if f.is_file()]
+    gits = [f for f in git_config_files(env) if f.is_file()]
     places = [a for a in [*dotdirs, *tools, *gits, git_xdg] if os.path.lexists(a) and safe(a)]
     extra = [work_record(cwd), Path(__file__).resolve().parents[1] / "skills", *outs_of_place(cwd)] if audit else []
     links = [r for p in secrets if str(r := Path(os.path.realpath(p))) != str(p) and r.exists()]
@@ -693,8 +710,9 @@ def grok_home(login: Path, extends: str, read_write: list[Path], deny: list[str]
 CODEX_PROFILE = "bbwrit-read-only"
 
 
-def secret_denies(keep: list[Path], targets: list[Path] | None = None) -> list[str]:
-    """読み取り専用の Codex・Grok の子に読ませない場所（targets の既定は read_only_secrets と home_dotfiles と専用ログイン。
+def secret_denies(keep: list[Path], env: dict, targets: list[Path] | None = None) -> list[str]:
+    """読み取り専用の Codex・Grok の子に読ませない場所（targets の既定は read_only_secrets と home_dotfiles と専用ログイン。env は子に渡す環境で、
+    Git の設定のファイルはその環境で数える。
     Claude Code の子はホームを丸ごと拒むので、この一覧を使わない）。
     -s read-only のころは、子が ~/.config の下を読めた（2026-10-23 の実測）。bwrap は、無い場所・symlink の場所・拒んだ場所の
     下の場所を書くと起動せず（~/.aws が /mnt/c を指す、~/.config の下の専用ログイン）、拒んだ ~/.codex の下に read を書いても
@@ -703,7 +721,7 @@ def secret_denies(keep: list[Path], targets: list[Path] | None = None) -> list[s
     keep と在る Git の全体の設定のファイルを含まない drvfs のマウント（drvfs_denies）は丸ごと拒み、その中に入る拒否はマウントに畳む。
     それらを含むマウントは拒まない（Claude Code の子と違い、拒んでから戻す形を作れなかった。理由は drvfs_denies の守らない範囲）。"""
     # 子の git が読む全体の設定のファイル（在るものだけ）を含むマウントも拒まない。keep には足さない（マウントの判定だけ）
-    needed = [*keep, *(f for f in git_config_files() if f.is_file())]
+    needed = [*keep, *(f for f in git_config_files(env) if f.is_file())]
     # 行き先と、symlink の節点（親を解き、最後の名前は解かない形。比べる置き場は解いた形なので、ホームが symlink の下でも
     # 節点を含むと分かるように。macOS の一時ディレクトリ /var は /private/var を指す）
     keep = {Path(os.path.realpath(k)) for k in keep} | {Path(os.path.realpath(Path(k).parent)) / Path(k).name for k in keep}
@@ -721,14 +739,14 @@ def secret_denies(keep: list[Path], targets: list[Path] | None = None) -> list[s
         else:
             places.add(d)
 
-    for d in (targets if targets is not None else read_only_secrets() + home_dotfiles()) + [config_dir()]:
+    for d in (targets if targets is not None else read_only_secrets() + home_dotfiles(env)) + [config_dir()]:
         if os.path.exists(d):
             add(d)
     places |= set(drvfs_denies(needed))  # drvfs_denies が、残すものを含むマウントを除いてある。残りは丸ごと拒み、中の拒否は下の行で畳む
     return sorted(str(d) for d in places if not any(o in d.parents for o in places))
 
 
-def codex_read_only(scratch: Path, cwd: Path) -> tuple[list[str], list[str]]:
+def codex_read_only(scratch: Path, cwd: Path, env: dict) -> tuple[list[str], list[str]]:
     """読み取り専用の Codex の権限と、拒む場所。read-only を継ぎ、書けるのは起動ごとの一時ディレクトリ（$TMPDIR）だけ。
     -s read-only では mktemp -d も失敗し、テストを動かせない審査役が読んだだけの判定を返した（0.163.0）。
     -s（sandbox_mode）は default_permissions より優先されるので渡さない。ネットワークは read-only の既定のまま出られない。"""
@@ -745,7 +763,7 @@ def codex_read_only(scratch: Path, cwd: Path) -> tuple[list[str], list[str]]:
     keep = [binary, *([package] if package not in roots and login not in package.parents else []),
             *([gitconf] if (g := Path(os.path.realpath(gitconf := Path.home() / ".config" / "git"))) not in roots and login not in g.parents else []),
             cwd, *([git_dir] if git_dir else [])]
-    denies = secret_denies(keep)
+    denies = secret_denies(keep, env)
     scratch.mkdir(parents=True, exist_ok=True)
     rules = {":tmpdir": "write", **{d: "deny" for d in denies}}
     # TOML の基本文字列（JSON と同じ逃がし方。BMP の外の文字は、TOML に無いサロゲート対の \\u にせず、そのまま書く）
@@ -1094,7 +1112,7 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
             # もう 1 人の指揮者が立つので拒む（本体 bb-writ:conduct とほかのスキルは呼べる。読み取り専用の子も同じ）
             settings = {"permissions": {"deny": ["Skill(bb-writ:bb-writ)"]},
                         "sandbox": {"enabled": True, "allowUnsandboxedCommands": False, "failIfUnavailable": True,
-                                    "network": {"allowedDomains": ["*"]}, "filesystem": secret_reads(cfg, needed), "credentials": secret_env(env)}}
+                                    "network": {"allowedDomains": ["*"]}, "filesystem": secret_reads(cfg, needed, env), "credentials": secret_env(env)}}
         else:
             # 読み取り専用は、コマンドの許可規則でなく OS の sandbox で守る（git log/diff/show は --output で書けた。2.1.302 で実測）。
             # 書き込みは対象を含めて拒否し、ネットワークは許可した宛先が無いので出られない。
@@ -1112,8 +1130,8 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
             if any(a.cwd == Path(os.path.realpath(p)) for p in read_only_secrets()):
                 return [], env, f"対象 {a.cwd} が認証情報の置き場そのものなので、読み取り専用の Claude Code の子にその中の認証情報を拒めない"
             deny = [str(a.cwd), str(Path.home()), str(Path.home().resolve())] + ([str(git_dir), os.path.commonpath([a.cwd, git_dir])] if git_dir else [])
+            env = read_only_env(env)
             reads = claude_reads(a.cwd, git_dir, env, a.audit)
-            env = {k: v for k, v in env.items() if k in READ_ONLY_ENV or k.upper().endswith("_PROXY") or k.startswith("LC_")}
             env["CLAUDE_CONFIG_DIR"] = str(cfg / "claude-home")
             env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"
             perm = ["--permission-mode", "dontAsk", "--restricted", "--tools", "Read,Grep,Glob,Bash,Skill"]
@@ -1153,14 +1171,14 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
                 return [], env, why
             keep = [Path(os.path.realpath(shutil.which("grok"))), Path.home() / ".grok" / "bin", Path.home() / ".config" / "git",
                     login / "auth.json", a.cwd, *([git_dir] if git_dir else [])]
-            home, profile = grok_home(login, "read-only", [], secret_denies(keep))
+            home, profile = grok_home(login, "read-only", [], secret_denies(keep, read_only_env(env)))
         if src:
             copy_grok_session(src, a.grok_home, home)
         # 親の GROK_*（GROK_AGENT・GROK_SANDBOX・GROK_CONFIG など）と API キーを渡さない。API キーがあるとログインの代わりに別料金の API へ落ちる
         env = {k: v for k, v in env.items() if not k.startswith("GROK_") and k not in ("XAI_API_KEY", "RUST_LOG")}
         if not a.write:
             secret = {e["name"] for e in secret_env(env)["envVars"]}
-            env = {k: v for k, v in env.items() if (k in READ_ONLY_ENV or k.upper().endswith("_PROXY") or k.startswith("LC_")) and k not in secret}
+            env = {k: v for k, v in read_only_env(env).items() if k not in secret}
         env.update(GROK_HOME=str(home), GROK_MEMORY="0", **GROK_COMPAT_OFF)
         cmd = ["grok", "-p", prompt, "--output-format", "json", "-m", a.model, "--effort", a.effort, "--cwd", str(a.cwd),
                "--sandbox", profile, "--always-approve",
@@ -1188,9 +1206,9 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
         # 子に渡す環境は、読み取り専用の Claude Code の子と同じ許可の一覧だけ（Codex は既定で KEY・SECRET・TOKEN を含む変数も子の
         # コマンドに残す。SSH_AUTH_SOCK・DBUS_SESSION_BUS_ADDRESS・GIT_CONFIG_GLOBAL のほかの親の GIT_* も渡さない）
         secret = {e["name"] for e in secret_env(env)["envVars"]}
-        env = {k: v for k, v in env.items() if (k in READ_ONLY_ENV or k.upper().endswith("_PROXY") or k.startswith("LC_")) and k not in secret}
+        env = {k: v for k, v in read_only_env(env).items() if k not in secret}
         env["CODEX_HOME"] = str(home)
-        mode, a.codex_denies = codex_read_only(scratch, a.cwd)
+        mode, a.codex_denies = codex_read_only(scratch, a.cwd, env)
         env["TMPDIR"] = str(scratch.resolve())
     # 再開（exec resume）は -C・-c・--add-dir などを受けないので、exec の側に置いたまま、依頼の前に挟む（0.164.0 で、権限も同じまま続いた）
     cmd = ["codex", "exec", "--json", "-m", a.model, "-c", f'model_reasoning_effort="{a.effort}"',

@@ -7261,9 +7261,9 @@ launch.claude_reads = claude_reads
         env = self.launch_env()
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(launch, "drvfs_reopened", lambda needed, mounts: []):
             if write:
-                return sorted(launch.secret_reads(launch.config_dir(), [])["allowRead"])
+                return sorted(launch.secret_reads(launch.config_dir(), [], dict(os.environ))["allowRead"])
             git_dir, _ = launch.grok_git_dir(target)
-            return sorted(launch.claude_reads(target, git_dir, dict(os.environ), False)["allowRead"])
+            return sorted(launch.claude_reads(target, git_dir, launch.read_only_env(dict(os.environ)), False)["allowRead"])
 
     def test_mountinfo_without_drvfs_lines_changes_no_denies(self):
         """drvfs の行が無い mountinfo（drvfs でない 9p の行だけ）・空の mountinfo・無い mountinfo で、拒む一覧は同じで、Claude Code の子の allowRead は
