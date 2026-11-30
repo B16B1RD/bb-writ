@@ -6,7 +6,7 @@
   python3 launch.py --resume <前の起動の out> --prompt-file <続きの依頼> [--out <dir>] [--timeout 秒]
 
 標準出力に 1 行の JSON を出す。status は ok / not-run / invalid-report / timeout / failed / quota / unavailable / rejected。ok のときだけ終了コード 0。
-rejected は起動を拒んだ（引数の誤りなど。終了コード 2。--out があればそこに記録を書く。Parser.error）。
+rejected は起動を拒んだ（引数の誤りなど。終了コード 2。--out がまだ無ければ（拒んだ記録だけなら片付けてから）そこに記録を書く。Parser.error）。
 timeout は、時間切れで止め、ほかの照合に当たらなかったもの。記録の session で、--resume が同じ session・同じ権限の続きを起動する。
 報告を使えるのは ok と、読んだだけの報告として使う not-run。
 子には、最後に ```json {"conclusion": ..., "evidence": [{"what": ..., "where": ...}], "unknowns": [...], "execution": {...}} ``` を書かせる。
@@ -2118,7 +2118,8 @@ def wait_main(argv: list[str]) -> int:
     （done は真。finished に終わったもの、pending に待っているもの。終わった launcher が 1 つ目にあれば、その status・problems・out も上に出す）。
     どれも終わらないまま上限に来たら、done が偽の 1 行を出して終了コード 3（まだ動いているか、記録を書けずに止まった。止まったかは launcher の pid で見る）。
     起動を拒んだ launcher も、--out があれば status rejected の記録を書くので、すぐ終わりを返す（Parser.error）。記録が無いまま止まるのは、
-    --out を渡さない・もう在る（拒んだ記録だけなら、次の起動が消してから進む）・作れない拒みと、KILL・予期しない例外で止まった launcher。
+    --out を渡さない・もう在る（拒んだ記録だけなら、次の起動が消してから進む）・作れない拒みと、
+    KILL・予期しない例外で止まった launcher。拒んだ記録だけの --out を片付けられない拒みは、新しい記録を書かず、前の拒みの記録を返す。
     待つ側（指揮者）が、確かめる間隔を自分で決めて短い待ちのループを書かないための手段（確かめるたびに会話の全部を読み直す。
     1 つしか待てなかった 0.35.4 では、launcher の子と Agent の子を同時に待つ場面で、指揮者が自分のループに戻った）。
     既定が 170 秒なのは、Claude Code の背景の subagent（対話のセッションの指揮者）の前景の Bash が、timeout に 180 秒より長い値を渡しても
@@ -2180,6 +2181,7 @@ class Parser(argparse.ArgumentParser):
         - --out がもう在る（壊れた symlink と、拒んだ記録のほかの中身を持つものを含む。「--out がもうある」の拒みもここ）。上書きしない。
         - --out を作れない・書けない（symlink のループを含む）。その失敗を標準エラーに出してから、元の理由で終わる。作った --out は消す
           （作れた親は残る。消せなければ、それも出す）。
+        - 拒んだ記録だけの --out を片付けられない（clear_rejected）。前の拒みの記録が残り、--wait はそれを返す。
         ほかに、KILL や、OSError でない予期しない例外（--out を作った後の OSError も）で止まった launcher は、記録を書かない。
         担当を取れない書く子・起動の前の準備ができない起動は、ここを通らず、unavailable・failed の記録を書く。"""
         if self.out is not None and not os.path.lexists(self.out):
@@ -2206,7 +2208,9 @@ class Parser(argparse.ArgumentParser):
 def clear_rejected(out: Path) -> str:
     """--out が、拒んだ起動の記録（status が rejected の record.json）だけを持つディレクトリなら、消して空ける。拒みの理由に従って
     （待ってから・先にすることを済ませてから）同じコマンドを打ち直すと、「--out がもうある」で拒まれ、--wait は古い拒みを返し続けたため。
-    symlink・ほかの中身・読めない記録・rejected でない記録の --out には触れない（後で「--out がもうある」で拒む）。消せなければ理由を返す。"""
+    symlink・ほかの中身・読めない記録・rejected でない記録の --out には触れない（後で「--out がもうある」で拒む）。消せなければ理由を返す。
+    守らない範囲: 打ち直しを起こしたのと同じ呼び出しで --wait を続けて呼ぶ並び（`launch.py … & launch.py --wait …`）では、--wait が、
+    この関数が消す前の古い拒みの記録を読んで返すことがある。待つ側は、--wait を別の呼び出しで呼ぶ（delegate の拒みの箇条）。"""
     f = out / "record.json"
     try:
         if (out.is_symlink() or not out.is_dir() or [x.name for x in out.iterdir()] != ["record.json"] or f.is_symlink()
@@ -2242,7 +2246,7 @@ def main() -> int:
     except OSError as e:  # --out を作る前に止まる起動（状態の置き場を使えないなど）も、拒んだ起動として記録を書く
         if ap.out_made:
             raise
-        ap.error(f"起動の前の確かめができない: {e!r}"[:300])
+        ap.error(f"起動の前の確かめができない: {e}"[:300])  # str は道筋（filename）を含む（repr は落とす）
 
 
 def launch_main(ap: Parser) -> int:

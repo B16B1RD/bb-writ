@@ -8433,8 +8433,60 @@ launch.claude_reads = claude_reads
         out = self.state / "resumed"
         p = self.run_launch(None, raw=True, extra=["--resume", first["out"], "--out", str(out)],
                             env_extra={"BB_WRIT_STATE_DIR": str(self.state / "a-file" / "state")})
-        self.assert_rejected(p, out, "起動の前の確かめができない")
+        # 理由に、失敗した道筋を出す（Traceback では見えていた。repr の文は道筋を落とした）
+        self.assert_rejected(p, out, f"起動の前の確かめができない: [Errno 20] Not a directory: '{self.state / 'a-file' / 'state' / 'resuming'}'")
         self.assertFalse(self.args_file.exists(), "状態の置き場を使えない続きが子を起動した")
+
+    def test_an_os_error_after_the_out_is_made_stays_an_error_not_a_refusal(self):
+        # --out を作った後の OSError は、子を起こしたかもしれない起動の失敗で、拒み（終了コード 2・rejected）にしない。作る前なら拒みにする。
+        # 起動の途中で OSError を起こす時機を決められないので、launch_main を、out_made を立ててから（立てずに）投げる関数に差し替える
+        for made in (True, False):
+            with self.subTest(made=made):
+                out = self.state / f"out-{made}"
+                code = (f"import sys\nsys.path.insert(0, {str(LAUNCH.parent)!r})\nimport launch\n"
+                        f"def launch_main(ap):\n    ap.out_made = {made}\n    raise OSError(20, 'Not a directory', '/somewhere/resuming')\n"
+                        f"launch.launch_main = launch_main\n"
+                        f"sys.argv = ['launch.py', '--out', {str(out)!r}]\nsys.exit(launch.main())\n")
+                p = subprocess.run([sys.executable, "-B", "-c", code], env=self.launch_env(), capture_output=True, text=True, timeout=120)
+                if made:
+                    self.assertEqual((p.returncode, p.stdout), (1, ""), p.stderr)
+                    self.assertIn("Traceback", p.stderr)
+                    self.assertIn("NotADirectoryError: [Errno 20] Not a directory: '/somewhere/resuming'", p.stderr)
+                    self.assertNotIn("launch.py: error:", p.stderr)
+                    self.assertFalse(os.path.lexists(out))
+                else:
+                    self.assert_rejected(p, out, "起動の前の確かめができない: [Errno 20] Not a directory: '/somewhere/resuming'")
+        # 本物の launch_main で、--out を作った直後の clean_head が OSError を投げる（out_made を立てる行を外すと、拒みに変わって落ちる）
+        out = self.state / "out-real"
+        p = subprocess.run([sys.executable, "-B", "-c", (
+            f"import sys\nsys.path.insert(0, {str(LAUNCH.parent)!r})\nimport launch\n"
+            "def clean_head(cwd):\n    raise OSError(5, 'Input/output error', '/somewhere/head')\n"
+            f"launch.clean_head = clean_head\n"
+            f"sys.argv = ['launch.py', '--host', 'codex', '--cwd', {str(self.cwd)!r}, '--prompt-file', {str(self.prompt)!r}, '--out', {str(out)!r}]\n"
+            "sys.exit(launch.main())\n")], env=self.launch_env(), capture_output=True, text=True, timeout=120)
+        self.assertEqual((p.returncode, p.stdout), (1, ""), p.stderr)
+        self.assertIn("OSError: [Errno 5] Input/output error: '/somewhere/head'", p.stderr)
+        self.assertNotIn("launch.py: error:", p.stderr)
+        self.assertFalse((out / "record.json").exists())
+        self.assertFalse(self.args_file.exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root は権限を外したディレクトリの中も消せる")
+    def test_a_retry_says_when_the_rejected_record_cannot_be_cleared(self):
+        # 拒んだ記録だけの --out を消せなければ、その理由で拒み、在った記録は残す（新しい記録は書かない）
+        out = self.state / "kept"
+        base = ["--host", "codex", "--cwd", str(self.cwd), "--out", str(out)]
+        self.assert_rejected(self.run_launch(None, raw=True, extra=[*base, "--no-such"]), out, "--no-such")
+        before = (out / "record.json").read_text(encoding="utf-8")
+        out.chmod(0o500)
+        try:
+            p = self.run_launch(None, raw=True, extra=base)
+        finally:
+            out.chmod(0o700)  # 一時の置き場を片付けられるように
+        self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertIn("launch.py: error: 拒んだ記録だけの --out を片付けられない: PermissionError", p.stderr)
+        self.assertEqual((out / "record.json").read_text(encoding="utf-8"), before)
+        self.assertFalse(self.args_file.exists())
 
     def test_a_rejected_record_cannot_be_resumed(self):
         refused = self.state / "refused"
