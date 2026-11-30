@@ -194,6 +194,60 @@ class TestSkills(unittest.TestCase):
             for old in ("入口 `bb-writ` を呼び直して", "入口を呼び直して", "`bb-writ:bb-writ` を呼び直"):
                 self.assertNotIn(old, text, p.parent.name)
 
+    def test_the_boundary_of_the_request_is_defined_in_conduct_and_the_other_skills_point_to_it(self):
+        """依頼の範囲の外で見つけたことを、同じ仕事で直すか Issue の候補にするかが、スキルの文によって割れていた。指揮者は毎回、
+        起票するかを利用者に聞いて返した（#104）。範囲の中と外の境は `conduct` の「やらないこと」の 1 か所に置き、ほかの文はそこを指す。
+        見るのは次の 4 つだけ。境の定義の目印の句が「やらないこと」の節に在ること。返答の形の 4 に候補の句が在ること。指す箇所ごとに
+        指す句が在ること。同じ仕事で直す側の退いた句が無いこと。
+        守らない範囲: 目印の句を残したまま意味を変える書き換え（「候補は毎回起票する」を足すなど）と、指す句の周りの文の意味は見ない。
+        読んだモデルが従うかも見ない。目印の文を書き換えたら、ここの目印も直す。"""
+        conduct = (ROOT / "skills" / "conduct" / "SKILL.md").read_text(encoding="utf-8")
+
+        def section(text, heading):
+            self.assertEqual(text.count(f"\n{heading}\n"), 1, f"skills/conduct/SKILL.md に見出し「{heading}」が 1 回でない")
+            start = text.index(f"\n{heading}\n") + 1
+            stop = text.find("\n## ", start)
+            return text[start:stop if stop >= 0 else len(text)]
+
+        dont = section(conduct, "## やらないこと")
+        for mark in ("  - 範囲の中は次の 3 つで、差分の外に在っても範囲の中。同じ仕事で閉じる。",
+                     "(a) 依頼の目的と完了の条件",
+                     "(b) (a)・(c) のためにこの変更が足した・変えたものの誤り",
+                     "直す欠陥と同じ欠陥を持つほかの箇所",
+                     "(c) この変更が決めた規則を、差分の外の同じ種類の箇所・検査・設定に当てはめたもの（`interrogate` の 1 の (i)〜(iii)）",
+                     "  - 範囲の外は、それ以外で見つけたこと。",
+                     "返答の 4 に Issue の候補",
+                     "その項目は閉じたものに数える",
+                     "起票するか・してよいかを利用者に聞かない"):
+            self.assertIn(mark, dont, f"skills/conduct/SKILL.md の「やらないこと」に、境の定義の句「{mark}」が無い")
+
+        def line(path, head):
+            lines = [x for x in (ROOT / path).read_text(encoding="utf-8").splitlines() if x.startswith(head)]
+            self.assertEqual(len(lines), 1, f"{path} に「{head}」で始まる行が 1 つでない（{len(lines)} 行）")
+            return lines[0]
+
+        reply = [x for x in section(conduct, "## 返答の形").splitlines() if x.startswith("4. 残る範囲")]
+        self.assertEqual(len(reply), 1, "skills/conduct/SKILL.md の返答の形に「4. 残る範囲」の行が 1 つでない")
+        for mark in ("Issue の候補", "起票するかは聞かない", "「やらないこと」"):
+            self.assertIn(mark, reply[0], f"skills/conduct/SKILL.md の返答の形の 4 に「{mark}」が無い")
+
+        point = "`conduct` の「やらないこと」"
+        places = (("skills/playbook-verify/SKILL.md", "- **直す:**", "playbook-verify の成果物の検証の「直す」"),
+                  ("skills/playbook-verify/SKILL.md", "- **範囲の外れは、言い直さずに外す:**", "playbook-verify の成果物の検証の「範囲の外れ」"),
+                  ("skills/playbook-verify/SKILL.md", "- 4 の各項目と、2 に書いた", "playbook-verify の返す前の判定の「4 の各項目と…」"),
+                  ("skills/interrogate/SKILL.md", "- **指摘に重さと由来を付ける。**", "interrogate の 5 の「指摘に重さと由来を付ける」"),
+                  ("skills/principle-never-block-on-the-human/SKILL.md", "- 依頼の範囲の問題はその場で直して報告する。",
+                   "principle-never-block-on-the-human の範囲の外の問題の行"),
+                  ("AGENTS.md", "| 依頼の範囲の外で見つけたことは、同じ仕事で直さず", "AGENTS.md の規則の表の #104 の行"))
+        for path, head, where in places:
+            self.assertIn(point, line(path, head), f"{where}（{path}）が、境の正本 {point} を指していない")
+
+        texts = {p.parent.name: p.read_text(encoding="utf-8") for p in sorted((ROOT / "skills").glob("*/SKILL.md"))}
+        texts["AGENTS.md"] = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        for name, text in texts.items():  # 範囲の外の穴を同じ仕事で直させた前の文
+            for old in ("範囲の外で見つけた穴も", "範囲の外の穴を次の依頼に回さない"):
+                self.assertNotIn(old, text, f"{name} に、範囲の外を同じ仕事で直させる前の句「{old}」が残っている")
+
 
 class TestWorkflows(unittest.TestCase):
     """CI の定義（.github/workflows）。"""
