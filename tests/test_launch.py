@@ -6200,7 +6200,7 @@ launch.claude_reads = claude_reads
 
     def test_mountinfo_without_drvfs_lines_changes_no_denies(self):
         """drvfs の行が無い mountinfo（drvfs でない 9p の行だけ）・空の mountinfo・無い mountinfo で、拒む一覧は同じで、Claude Code の子の allowRead は
-        drvfs_reopened を通さない形（secret_reads・claude_reads の allow だけ）と同じで、ホーム・設定・
+        drvfs_reopened を通さない形（secret_reads・claude_reads の allow だけ。その 2 つの中の、ほかの式の書き換えは見分けない）と同じで、ホーム・設定・
         状態の置き場の外を拒まない（macOS・ふつうの Linux では何も変わらない）。"""
         home = self.home = self.home.resolve()
         t = Path(self.tmp.name).resolve()
