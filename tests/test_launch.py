@@ -2927,7 +2927,7 @@ class TestLaunch(unittest.TestCase):
                     for place, what in ((launched.parent, "--out（置き場）"), (cwd, "対象")):
                         self.assertNotIn(place, conf.parents, f"付け替えたファイルが {what} の下に在る（--out の場所で結果が変わる）")
                     self.assertEqual(conf.parent.parent, self.home, "付け替えたファイルが、ホームの直下のディレクトリの中に無い")
-                    self.assertFalse(conf.parent.name.startswith("."), "付け替えたファイルの置き場が、ドットで始まる（ホーム直下のドットの項目は子に読ませない）")
+                    self.assertFalse(conf.parent.name.startswith("."), "付け替えたファイルの置き場が、ドットで始まる（ホーム直下のドットのディレクトリは、Git の設定でなくても launcher が子に戻す）")
                     mark = re.search(r"mark = (\S+)", Path(env["GIT_CONFIG_GLOBAL"]).read_text())[1]
                     self.assertNotIn(mark, prompt, "付け替えたファイルの値が、依頼文に書いてある")
                     other = {k: v for k, v in env.items() if k != "GIT_CONFIG_GLOBAL"}  # 子の git が ~/.gitconfig に戻った形
@@ -7028,7 +7028,7 @@ launch.claude_reads = claude_reads
                 else:
                     self.assertNotIn(str(home / ".gitconfig"), self.denied_by(host), f"付け替えていない起動で、~/.gitconfig が {host} の子の拒む一覧に在る")
 
-    def test_git_global_config_values_that_name_no_file_the_child_can_use_give_no_git_config_to_read(self):
+    def test_git_global_config_values_that_name_no_usable_file_count_neither_the_home_gitconfig_nor_a_path_the_launcher_resolved(self):
         """GIT_CONFIG_GLOBAL が空・/dev/null・相対の道筋・~ で始まる値・在るファイルでない絶対の道筋の起動。git はこれらで ~/.gitconfig を
         読まず、~ を展開せず、相対の値は git のプロセスの作業ディレクトリから解く（launcher と子で違う）ので、launcher は ~/.gitconfig も、
         値を launcher の作業ディレクトリやホームから解いた先も、Git の設定として数えない。
