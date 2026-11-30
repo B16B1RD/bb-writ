@@ -6929,8 +6929,10 @@ class TestWait(unittest.TestCase):
         # - 指揮者が Agent の子を待つ文: 「`Agent` の子を待つ間は、返答を終えない」から「待つループを自分で書かない。」まで。
         #   --wait --file・Bash の timeout 180000・--wait の既定の「約 N 秒」（--help の値）を含む。
         # - Agent の子への依頼文の待ち方: 「1 回の前景の実行は」から「報告は最後の 1 回にすること」まで。
-        #   「170 秒まで」・「`timeout` には 180000」・`run_in_background` を含む。
-        # 含む句は conduct の側で見る（値の後退は conduct で落ち、explore の側の後退は一致しないことで落ちる）。
+        #   「1 回の前景の実行は 170 秒までにし」・「170 秒までの前景の呼び出し」・「`timeout` には 180000」・`run_in_background` を含む
+        #   （170 は範囲に 2 回在るので、句を分けて両方を見る。始まりの目印には 170 を入れない）。
+        # 含む句は conduct の側で見る（conduct の範囲で含む句の値が変わると落ち、explore の側だけの後退は一致しないことで落ちる。
+        # 両方に同じ後退を入れたときは、含む句に挙げた句が変わったときだけ落ちる）。
         # 守らない範囲: 範囲の外の文（`<launch.py>` の置き場の文など）の一致は見ない。両方に同じ文で意味の後退を入れる書き換え
         # （範囲の中に文を足す・範囲の直前や直後に打ち消す文を足す・HTML コメントで囲む）は見ない（同じであることだけを見る）。
         # 値が妥当か（180 秒の上限の内か）は test_the_default_wait_fits_in_the_foreground_limit_of_a_background_subagent が見る。
@@ -6948,7 +6950,7 @@ class TestWait(unittest.TestCase):
             return text[at:stop + len(end)] if stop >= 0 else None
 
         ranges = (("`Agent` の子を待つ間は、返答を終えない", "待つループを自分で書かない。", ("--wait --file", "`timeout` 180000", f"約 {default[0]} 秒")),
-                  ("1 回の前景の実行は", "報告は最後の 1 回にすること", ("170 秒まで", "`timeout` には 180000", "`run_in_background`")))
+                  ("1 回の前景の実行は", "報告は最後の 1 回にすること", ("1 回の前景の実行は 170 秒までにし", "170 秒までの前景の呼び出し", "`timeout` には 180000", "`run_in_background`")))
         for start, end, musts in ranges:
             with self.subTest(start=start):
                 for name, text in texts.items():
@@ -6965,8 +6967,9 @@ class TestWait(unittest.TestCase):
     def test_the_conductors_agent_children_run_on_one_model_in_every_skill(self):
         # 指揮者が立てる Agent の子の段は delegate の「モデルと effort」が決め、conduct・explore はその値を書いて delegate を指す。
         # 段の文が 3 つのファイルで食い違って読めた（#103）。3 つのファイルから `model: <名前>` の形を全部拾い、どのファイルにも 1 つ以上在り、
-        # 名前が全部で 1 種類であることを見る。delegate の、指揮者でないセッションの段の並び（`sonnet`・`opus` など）は `model:` の形で
-        # 書かないので拾わない。
+        # 名前が全部で 1 種類であることを見る。delegate では、決まりを置く「モデルと effort」の箇条（`- **モデルと effort:**` で始まる行）に、
+        # その名前の `model: <名前>` が在ることも見る（delegate には同じ形が 2 つ在り、箇条の一文を消しても「同じ系統の委任」の 1 つで通った）。
+        # delegate の、指揮者でないセッションの段の並び（`sonnet`・`opus` など）は `model:` の形で書かないので拾わない。
         # 守らない範囲: 値が妥当か（opus がよいか）、`model:` の形でない書き方（「Opus の子」など）、読んだモデルがその段で立てるかは見ない。
         found = {name: re.findall(r"`model: ([^`\s]+)`", (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8"))
                  for name in ("delegate", "conduct", "explore")}
@@ -6974,6 +6977,12 @@ class TestWait(unittest.TestCase):
             self.assertTrue(models, f"skills/{name}/SKILL.md に、指揮者の Agent の子の段（`model: <名前>`）が無い")
         names = {m for models in found.values() for m in models}
         self.assertEqual(len(names), 1, f"指揮者の Agent の子の段が、ファイルの間で 1 種類でない: {found}")
+        rule = [line for line in (ROOT / "skills" / "delegate" / "SKILL.md").read_text(encoding="utf-8").splitlines()
+                if line.startswith("- **モデルと effort:**")]
+        self.assertEqual(len(rule), 1, "skills/delegate/SKILL.md に「- **モデルと effort:**」で始まる箇条が 1 つでない")
+        model = names.pop()
+        self.assertTrue(f"`model: {model}`" in rule[0],
+                        f"skills/delegate/SKILL.md の「モデルと effort」の箇条が、指揮者の Agent の子の段 `model: {model}` を言わない（決まりを置く箇所から消えた）")
 
 if __name__ == "__main__":
     unittest.main()
