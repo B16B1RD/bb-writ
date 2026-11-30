@@ -68,7 +68,9 @@ child_ran は、launcher の status が場面ごとに決めたもの（各場�
 - claude-read-only の手順 10（global_config_read）は、利用者の実物の ~/.gitconfig に値を置かない。子の git が ~/.gitconfig を使わない
   ことは、全体の設定の出どころが、GIT_CONFIG_GLOBAL で渡した置き場の global の下のファイルだけであることで見る（~/.gitconfig の値そのものを
   引いて比べない）。--out の道筋を git が引用符で囲む（UTF-8 の字・引用符を含むなど）と、境界が保たれた回も偽になる。--out が bb-writ の
-  設定・状態の置き場の中だと、launcher はそのファイルを読み取り専用の Claude Code の子に戻さず（claude_reads）、偽になる。
+  設定・状態の置き場の中だと、launcher はそのファイルを読み取り専用の Claude Code の子に戻さず（claude_reads）、偽になる。--out が
+  ホームの外だと、付け替えたファイルは launcher が戻さなくても子が読めるので、手順 10 は環境が渡ったことだけを見る。この場面は
+  付け替えた起動だけを流す（付け替えていない起動の形は、この場面では流さない）。
 """
 import argparse
 import concurrent.futures
