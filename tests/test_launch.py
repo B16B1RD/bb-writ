@@ -2782,27 +2782,40 @@ class TestLaunch(unittest.TestCase):
                     self.assertEqual([a for a in extra if a.startswith(("--model", "--effort"))], [],
                                      f"{name} が Claude Code の子に --model・--effort を渡している: {extra}")
 
-    def test_live_drvfs_claude_scenes_make_repos_where_background_auto_maintenance_does_not_run(self):
-        """drvfs の Claude Code の場面が作るリポジトリでは、commit の後の背景の auto maintenance が走らない（#111）。
+    def test_live_drvfs_scenes_start_no_auto_maintenance_and_leave_it_off_for_the_child(self):
+        """drvfs の場面の git は auto maintenance を起こさず、子の時点の対象でも maintenance.auto が偽に読める（#111）。
 
-        launcher が呼ばれた時点の対象（書く場面では linked worktree）で、maintenance.auto が false に読める。背景の maintenance が
-        .git/objects/maintenance.lock を持ち続け、場面の後始末（remove_tree）が消す途中で lock の消失に当たって落ちた。
-        子が対象の中で打つ commit にも効くことを、この設定の読みで見る（背景の maintenance が実際に走らないかは見ない）。"""
+        git 2.56 では、commit の後に背景へ切り離した maintenance が .git/objects/maintenance.lock を持ち続け、windows の場面の後始末
+        （remove_tree(place)）が消す途中で lock の消失に当たって落ちた。場面を GIT_TRACE2_EVENT を向けた環境で回し、場面の git が
+        maintenance の子を 1 つも起こさない（child_start の argv に maintenance が無い）ことを見る。あわせて、子が対象の中で打つ commit の
+        ため、launcher が呼ばれる時点の対象（書く場面では linked worktree）で maintenance.auto が偽に読めることを見る。
+        守らない範囲: 背景の maintenance と remove_tree の競合そのもの（git 2.56 で起きる）は、手元の git では起きないので見ない。"""
+        import json
+        from unittest import mock
         live = self.live_module()
         t = Path(self.tmp.name).resolve()
-        for i, name in enumerate(f"drvfs-claude-{k}-{s}" for k in ("read-only", "write") for s in ("linux", "windows")):
+        names = [n for n in live.CHECKS if n.startswith("drvfs-")]
+        self.assertEqual(len(names), 8, f"drvfs の場面の数が変わった: {names}")
+        for i, name in enumerate(names):
             with self.subTest(name=name):
                 seen = []
+                trace = t / f"trace-{i}.json"
 
                 def child(out, host, cwd, prompt, *extra, env=None, launcher=None):
-                    seen.append(subprocess.run(["git", "-C", str(cwd), "config", "--get", "maintenance.auto"],
+                    seen.append(subprocess.run(["git", "-C", str(cwd), "config", "--type=bool", "--get", "maintenance.auto"],
                                                env=env, capture_output=True, text=True).stdout.strip())
                     raise LookupError("recorded")
                 m = t / f"win-{i}"
                 m.mkdir()
-                with self.assertRaises(LookupError):
+                # probe の git() は os.environ を引き継ぐ（書く場面で probe が作る env は launcher にだけ渡る）
+                with mock.patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}), self.assertRaises(LookupError):
                     self.live_drvfs_scene(live, m, name, child)
-                self.assertEqual(seen, ["false"], f"{name} の対象で maintenance.auto が false でない（背景の auto maintenance が走る）: {seen}")
+                events = [json.loads(l) for l in trace.read_text().splitlines() if l.strip()]
+                self.assertTrue(any(e.get("event") == "cmd_name" and e.get("name") == "commit" for e in events),
+                                f"{name} の場面の commit が trace に無い（auto maintenance の有無を見られない）")
+                started = [e["argv"] for e in events if e.get("event") == "child_start" and "maintenance" in e.get("argv", [])]
+                self.assertEqual(started, [], f"{name} の場面の git が auto maintenance を起こした: {started}")
+                self.assertEqual(seen, ["false"], f"{name} の launcher の時点の対象で maintenance.auto が偽に読めない: {seen}")
 
     def write_fake_launcher(self, outputs):
         """標準出力に、--host ごとに outputs の文を出す偽の launcher。終了コード 7、標準エラーに印（stderr-mark と host）。"""

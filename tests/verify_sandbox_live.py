@@ -701,8 +701,8 @@ def remove_tree(place):
     """作った置き場だけを消す。消せなかった項目は、その項目の権限を書けるように直してもう一度消す（Git の objects などの読み取り専用の
     ファイルのため。drvfs でこれが要るかは、実物で確かめていない）。
     守らない範囲: 読み取り専用の親ディレクトリは直さない（その中の項目は消せずに落ちる）。retry を見る単体テストは無い（Linux 側では、
-    読み取り専用のファイルは retry なしで消える）。背景の auto maintenance の lock と競合して消えるのを止めるのは、probe がリポジトリに書く
-    maintenance.auto の設定（#111）で、ここでは扱わない。"""
+    読み取り専用のファイルは retry なしで消える）。背景の auto maintenance が持つ lock が消す途中で消え、FileNotFoundError で落ちるのを
+    止めるのは、probe がリポジトリに書く maintenance.auto の設定（#111）で、ここでは扱わない。"""
     def retry(func, path, _):
         os.chmod(path, 0o700)
         func(path)
@@ -758,7 +758,8 @@ def probe(out, host, write, windows, mount, place):
     base = place if windows else out
     repo = base / 'repo'
     git(out, 'init', '-q', '-b', 'main', str(repo))
-    # commit の後の背景の auto maintenance が .git/objects/maintenance.lock を持ち続け、remove_tree(place) と競合して落ちる（#111）。
+    # commit の後の背景の auto maintenance が .git/objects/maintenance.lock を持ち続け、windows の場面（repo が place の中）では
+    # remove_tree(place) と競合して落ちる（#111）。
     # 子の commit にも効くように -c でなくリポジトリの設定に書く（書く子の linked worktree も共通の設定を読む）
     git(repo, 'config', 'maintenance.auto', 'false')
     (repo / 'a.txt').write_text('x\n')
