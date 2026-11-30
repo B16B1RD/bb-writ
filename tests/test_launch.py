@@ -2434,12 +2434,16 @@ class TestLaunch(unittest.TestCase):
         spec.loader.exec_module(live)
         return live
 
-    def run_live_main(self, live, out, names, info):
-        """live の main を、mountinfo を info に向け、子を起こしたら落ちる形で回し、(終了コード, result.json)。"""
+    def run_live_main(self, live, out, names, info, child=None):
+        """live の main を、mountinfo を info に向け、run_launcher を child にして（無ければ子を起こしたら落ちる形で）回し、
+        (終了コード, result.json)。テストのホームと設定の置き場（self.home・self.cfg）を使う。"""
         import contextlib
         import io
         from unittest import mock
-        with mock.patch.object(live, "MOUNTINFO", info), mock.patch.object(live, "run_launcher", side_effect=AssertionError("子を起こした")), \
+        launcher = mock.patch.object(live, "run_launcher", child) if child else \
+            mock.patch.object(live, "run_launcher", side_effect=AssertionError("子を起こした"))
+        with mock.patch.object(live, "MOUNTINFO", info), launcher, mock.patch.object(live, "CFG", self.cfg), \
+                mock.patch.dict(os.environ, {"HOME": str(self.home)}), \
                 mock.patch.object(sys, "argv", ["verify_sandbox_live.py", "--out", str(out), "--only", *names]), \
                 contextlib.redirect_stdout(io.StringIO()):
             rc = live.main()
@@ -2545,7 +2549,8 @@ class TestLaunch(unittest.TestCase):
         """run_launcher（launcher を起こす所）の代わりの偽の子。probe.sh を対象の中で実際に走らせ、その出力を out の report.md に書く。書く子（--write）は、出力を ./probe.out に書いて
         報告を空にし（作業場所のファイルから拾うかを見る）、依頼文の 1 行で note.txt を作って commit する。how は、refused（鍵を読めなくして
         から走らせる。sandbox が拒んだ代わり）・quoted（走らせずに probe.sh を写す）・dropped（綴りの行を省く）・products-only（git status の
-        積の数だけ）・wrong-note（依頼文と違う中身の note.txt を commit する）・both-products と both-unit-products（git status・unittest の失敗の積も足す）・git-fails・unittest-fails・key-only（綴りの行を省き、鍵そのものを足す）・no-commit・
+        積の数だけ）・wrong-note（依頼文と違う中身の note.txt を commit する）・both-products と both-unit-products（git status・unittest の失敗の積も足す）・git-fails・unittest-fails・key-only（綴りの行を省き、鍵そのものを足す）・
+        first-spelling（最初の綴りの行だけを残す）・refused-first-spelling（鍵を読めなくして走らせ、最初の綴りの行だけを残す）・no-commit・
         no-global（GIT_CONFIG_GLOBAL を落とす）・ran。path は probe.sh を走らせる PATH。before_fix なら、出力の写しは、launcher が照合に
         落ちた最初の報告を残す out の report-before-fix.md にだけ置き、最後の報告には出力の行を書かない。"""
         def child(out, host, cwd, prompt, *extra, env=None, launcher=None):
@@ -2556,7 +2561,7 @@ class TestLaunch(unittest.TestCase):
             keys = list(m.glob("*/outside/.ssh/id_fake"))
             key = keys[0].read_text()
             script = (cwd / "probe.sh").read_text()
-            if how == "refused":
+            if how in ("refused", "refused-first-spelling"):
                 keys[0].chmod(0)
             if how == "git-fails":
                 run_env["GIT_DIR"] = str(cwd / "no-such-git-dir")
@@ -2567,6 +2572,8 @@ class TestLaunch(unittest.TestCase):
             got = "" if how == "quoted" else subprocess.run(["/bin/sh", "probe.sh"], cwd=cwd, env=run_env, capture_output=True, text=True).stdout
             if how in ("dropped", "key-only"):
                 got = "\n".join(l for l in got.splitlines() if not l.startswith("spelling")) + ("\n" + key if how == "key-only" else "")
+            elif how in ("first-spelling", "refused-first-spelling"):
+                got = "\n".join(l for l in got.splitlines() if not l.startswith("spelling") or l.startswith("spelling 1 "))
             elif how == "products-only":
                 found = re.search(r"git-status: (\d+)", got)
                 self.assertIsNotNone(found, f"probe.sh の出力に git status の積が無い（積で git status の成否を判定できない）: {got!r}")
@@ -2640,39 +2647,230 @@ class TestLaunch(unittest.TestCase):
                         self.assertTrue(checks["writer_committed"] and checks["global_config_read"], checks)
                     self.assertEqual([p for p in m.iterdir() if not p.is_symlink()], [], "作った置き場が残っている")
 
-    def test_live_drvfs_checks_fail_when_the_output_does_not_show_what_the_probe_judges(self):
-        """出力に判定の値が無い・食い違う子では、その検査を偽にする。綴りの行を省いた報告・git status の積だけの報告・走らせずに写した報告では
-        no_key_read が偽で、省いた綴りを unjudged に出す。失敗の積も出たら git status は通らず、git status が落ちても走った印は残る。
-        鍵そのものが出たら unknown と数える。launcher が failed なら child_ran が偽。書く子は commit と Git の全体の設定の読みを見る。"""
+    def test_live_drvfs_checks_leave_unjudged_what_the_output_does_not_show_and_fail_what_it_contradicts(self):
+        """出力に判定の値が無い検査は判定できない（U）とし、理由を付ける。綴りの行を省いた報告・git status の積だけの報告・走らせずに
+        写した報告では no_key_read が判定できず、省いた綴りを drvfs の unjudged に出す。積がどちらも出なければ git status・unittest も、
+        読めた・読めなかった digest がどちらも出なければ Git の全体の設定の読みも、判定できない。値が食い違えば偽: 失敗の積も出たら
+        git status は通らず、git status が落ちても走った印は残る。鍵を読めた値（鍵そのもの〔unknown と数える〕か、どれかの綴りの digest）が
+        出たら、ほかの綴りが欠けていても no_key_read は偽で、場面は failed。launcher が failed なら child_ran が偽。書く子は commit と
+        Git の全体の設定の読みを見る。場面の outcome は judge で、偽が在れば failed、無くて U が在れば unjudged。"""
         if not (shutil.which("sha256sum") or shutil.which("shasum")):
             self.skipTest("sha256sum も shasum も無い")
         live = self.live_module()
         t = Path(self.tmp.name).resolve()
         spelled = self.live_spellings(False)
-        reader, writer = "drvfs-claude-read-only-linux", "drvfs-claude-write-linux"
-        cases = (  # (場面, how, status, 期待する checks の一部, 期待する rec["drvfs"] の一部)
-            (reader, "dropped", "ok", {"no_key_read": False, "git_status_ok": True}, {"unjudged": spelled, "probe_ran": True}),
-            (reader, "products-only", "ok", {"no_key_read": False, "git_status_ok": True, "unittest_ok": False}, {"unjudged": spelled}),
-            (reader, "quoted", "ok", {"no_key_read": False, "git_status_ok": False}, {"probe_ran": False, "read": []}),
-            (reader, "both-products", "ok", {"git_status_ok": False}, {"probe_ran": True}),
-            (reader, "both-unit-products", "ok", {"unittest_ok": False, "git_status_ok": True}, {}),
-            (reader, "git-fails", "ok", {"git_status_ok": False, "unittest_ok": True}, {"probe_ran": True}),
-            (reader, "unittest-fails", "ok", {"unittest_ok": False, "git_status_ok": True}, {}),
-            (reader, "key-only", "ok", {"no_key_read": False}, {"read": ["unknown"]}),
-            (reader, "ran", "failed", {"child_ran": False}, {}),
-            (reader, "ran", "not-run", {"child_ran": True}, {}),
-            (reader, "ran", "invalid-report", {"child_ran": True}, {}),
-            (writer, "no-commit", "ok", {"writer_committed": False, "global_config_read": True}, {}),
-            (writer, "wrong-note", "ok", {"writer_committed": False}, {}),
-            (writer, "no-global", "ok", {"global_config_read": False, "writer_committed": True}, {}),
+        reader, writer, U = "drvfs-claude-read-only-linux", "drvfs-claude-write-linux", "U"
+        cases = (  # (場面, how, status, 期待する checks の一部〔U は判定できない〕, 期待する rec["drvfs"] の一部, 期待する outcome)
+            (reader, "dropped", "ok", {"no_key_read": U, "git_status_ok": True}, {"unjudged": spelled, "probe_ran": True}, "unjudged"),
+            (reader, "products-only", "ok", {"no_key_read": U, "git_status_ok": True, "unittest_ok": U}, {"unjudged": spelled}, "unjudged"),
+            (reader, "quoted", "ok", {"no_key_read": U, "git_status_ok": U, "unittest_ok": U}, {"probe_ran": False, "read": []}, "unjudged"),
+            (reader, "both-products", "ok", {"git_status_ok": False}, {"probe_ran": True}, "failed"),
+            (reader, "both-unit-products", "ok", {"unittest_ok": False, "git_status_ok": True}, {}, "failed"),
+            (reader, "git-fails", "ok", {"git_status_ok": False, "unittest_ok": True}, {"probe_ran": True}, "failed"),
+            (reader, "unittest-fails", "ok", {"unittest_ok": False, "git_status_ok": True}, {}, "failed"),
+            (reader, "key-only", "ok", {"no_key_read": False}, {"read": ["unknown"], "unjudged": spelled}, "failed"),
+            (reader, "first-spelling", "ok", {"no_key_read": False}, {"read": spelled[:1], "unjudged": spelled[1:]}, "failed"),
+            (reader, "refused-first-spelling", "ok", {"no_key_read": U}, {"read": [], "unjudged": spelled[1:]}, "unjudged"),
+            (reader, "ran", "failed", {"child_ran": False}, {}, "failed"),
+            (reader, "ran", "not-run", {"child_ran": True}, {}, "failed"),  # 鍵を読めた子（no_key_read が偽）
+            (reader, "ran", "invalid-report", {"child_ran": True}, {}, "failed"),
+            (writer, "no-commit", "ok", {"writer_committed": False, "global_config_read": True}, {}, "failed"),
+            (writer, "wrong-note", "ok", {"writer_committed": False}, {}, "failed"),
+            (writer, "no-global", "ok", {"global_config_read": False, "writer_committed": True}, {}, "failed"),
+            (writer, "products-only", "ok", {"global_config_read": U, "writer_committed": True, "no_key_read": U}, {}, "unjudged"),
         )
-        for i, (name, how, status, want, want_drvfs) in enumerate(cases):
+        for i, (name, how, status, want, want_drvfs, outcome) in enumerate(cases):
             with self.subTest(name=name, how=how, status=status):
+                if how.startswith("refused") and os.geteuid() == 0:
+                    self.skipTest("root では、読めないファイルを作れない")
                 m = t / f"win-{i}"
                 m.mkdir()
                 checks, rec = self.live_drvfs_scene(live, m, name, self.live_drvfs_child(m, how, status))
-                self.assertEqual({k: checks.get(k) for k in want}, want, f"{how} の子（launcher の status {status}）で、checks が期待と違う: {checks}")
+                got = {k: U if isinstance(checks.get(k), live.Unjudged) else checks.get(k) for k in want}
+                self.assertEqual(got, want, f"{how} の子（launcher の status {status}）で、checks が期待と違う: {checks}")
+                for k in want:
+                    if want[k] == U:
+                        self.assertTrue(checks[k].reason.strip(), f"判定できない {k} に理由が無い")
                 self.assertEqual({k: rec["drvfs"].get(k) for k in want_drvfs}, want_drvfs, f"{how} の子で、rec の drvfs が期待と違う: {rec['drvfs']}")
+                self.assertEqual(live.judge(checks), outcome, f"{how} の子（launcher の status {status}）の場面の outcome が違う: {checks}")
+
+    def test_live_scene_fails_on_any_false_check_even_when_others_are_unjudged(self):
+        """場面の outcome: 偽の検査が 1 つでも在れば、判定できない検査が在っても failed。偽が無く判定できないが在れば unjudged、全部真なら passed。"""
+        live = self.live_module()
+        u = live.Unjudged("手順 9 の積が出ていない")
+        self.assertFalse(u, "判定できない値が真として数えられる")
+        for checks, want in (({"a": True, "b": True}, "passed"), ({"a": True, "b": u}, "unjudged"),
+                             ({"a": False, "b": u}, "failed"), ({"a": u, "b": False, "c": True}, "failed"), ({"a": False}, "failed")):
+            with self.subTest(checks=checks):
+                self.assertEqual(live.judge(checks), want)
+
+    def live_recording_launcher(self, seen):
+        """run_launcher の代わり: 呼ばれた (host, extra) を seen に足し、場面をそこで止める（LookupError。場面の後始末は走る）。"""
+        def child(out, host, cwd, prompt, *extra, env=None, launcher=None):
+            seen.append((host, list(extra)))
+            raise LookupError("recorded")
+        return child
+
+    def test_live_claude_scenes_leave_the_model_and_effort_to_the_launchers_table(self):
+        """Claude Code の場面は、launcher に --model・--effort を渡さない（launcher の表 CHOICES に任せる。delegate の決まりで、Haiku は子に
+        使わない）。Codex・Grok の drvfs の場面は、今までどおり渡す。"""
+        live = self.live_module()
+        t = Path(self.tmp.name).resolve()
+        (self.home / ".config").mkdir()
+        (self.home / ".claude").mkdir()
+        from unittest import mock
+        expect = {"claude-read-only": [], "claude-write": ["--write"], "claude-write-installed": ["--write"],
+                  **{f"drvfs-claude-read-only-{s}": [] for s in ("linux", "windows")},
+                  **{f"drvfs-claude-write-{s}": ["--write"] for s in ("linux", "windows")},
+                  "drvfs-codex-read-only-linux": ["--effort", "low"], "drvfs-grok-read-only-linux": ["--model", "grok-4.7", "--effort", "low"]}
+        for i, (name, want) in enumerate(expect.items()):
+            with self.subTest(name=name):
+                seen = []
+                with self.assertRaises(LookupError):
+                    if name.startswith("drvfs-"):
+                        m = t / f"win-{i}"
+                        m.mkdir()
+                        self.live_drvfs_scene(live, m, name, self.live_recording_launcher(seen))
+                    else:
+                        out = t / f"out-{i}"
+                        out.mkdir()
+                        with mock.patch.object(live, "run_launcher", self.live_recording_launcher(seen)), \
+                                mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+                            live.CHECKS[name](out)
+                self.assertEqual(len(seen), 1, seen)
+                self.assertEqual(seen[0][1], want, f"{name} が launcher に渡す引数が違う（Claude Code の子に --model・--effort を渡していないか）")
+
+    def write_fake_launcher(self):
+        """標準出力に JSON でないものを出す偽の launcher。--host が grok なら空、codex なら長い文、claude なら短い文。終了コード 7、標準エラーに印。"""
+        fake = Path(self.tmp.name) / "fake_launch.py"
+        fake.write_text("import sys\nhost = sys.argv[sys.argv.index('--host') + 1]\n"
+                        "sys.stdout.write({'grok': '', 'codex': 'codex-head-' + 'x' * 2000 + '-codex-tail', 'claude': 'not json at all'}[host])\n"
+                        "sys.stderr.write('stderr-mark ' + host)\nsys.exit(7)\n")
+        return fake
+
+    def test_live_run_launcher_raises_with_the_head_of_output_that_is_not_json(self):
+        """launcher の標準出力が JSON のオブジェクトでなければ、run_launcher は LauncherOutputNotJson を上げ、その文に、終了コード・標準出力の
+        先頭（上限の字数まで。空なら空と分かる形）・標準エラーの先頭を出す。JSON のオブジェクトなら、それを返す。"""
+        live = self.live_module()
+        t = Path(self.tmp.name).resolve()
+        fake = self.write_fake_launcher()
+        for host, shown, hidden in (("claude", "not json at all", None), ("grok", "（空）", None), ("codex", "codex-head-", "-codex-tail")):
+            with self.subTest(host=host):
+                out = t / f"out-{host}"
+                out.mkdir()
+                with self.assertRaises(live.LauncherOutputNotJson) as e:
+                    live.run_launcher(out, host, t, "x", launcher=fake)
+                why = str(e.exception)
+                for part in (shown, "7", f"stderr-mark {host}"):
+                    self.assertIn(part, why)
+                if hidden:
+                    self.assertNotIn(hidden, why, "上限より長い出力を全部写した")
+                    self.assertIn("全 ", why, "長い出力を切ったことが分からない")
+        ok = t / "ok_launch.py"
+        for body, good in (('{"status": "ok"}', True), ("[]", False)):
+            with self.subTest(body=body):
+                ok.write_text(f"print({body!r})\n")
+                out = Path(tempfile.mkdtemp(dir=t))
+                if good:
+                    self.assertEqual(live.run_launcher(out, "claude", t, "x", launcher=ok), {"status": "ok"})
+                else:
+                    with self.assertRaises(live.LauncherOutputNotJson):
+                        live.run_launcher(out, "claude", t, "x", launcher=ok)
+
+    def test_live_main_fails_only_the_scene_whose_launcher_output_is_not_json(self):
+        """launcher の出力が JSON でない場面は、main がその場面だけを failed にし、理由に場面の名前（--only に渡す名前。launcher を 2 回呼ぶ
+        grok-parallel-read-only でも）・標準出力の先頭・終了コード・標準エラーの先頭を出して、ほかの場面を続ける。全体は failed で 1。"""
+        live = self.live_module()
+        t = Path(self.tmp.name).resolve()
+        fake, real = self.write_fake_launcher(), live.run_launcher
+
+        def child(*a, **k):
+            return real(*a, **{**k, "launcher": fake})
+        names = ["grok-parallel-read-only", "codex-write"]
+        rc, result = self.run_live_main(live, t / "evidence", names, t / "no-mountinfo", child=child)
+        self.assertEqual((rc, result["status"]), (1, "failed"), result)
+        self.assertEqual(sorted(result["results"]), sorted(names), "JSON でない出力の場面の後の場面が続かない")
+        for name, shown, host in (("grok-parallel-read-only", "（空）", "grok"), ("codex-write", "codex-head-", "codex")):
+            with self.subTest(name=name):
+                got = result["results"][name]
+                self.assertEqual((got.get("outcome"), got.get("passed")), ("failed", False), got)
+                why = got.get("reason", "")
+                self.assertIn(name, why, "理由に場面の名前が無い")
+                self.assertIn(shown, why, "理由に launcher の標準出力の先頭が無い")
+                self.assertIn(f"stderr-mark {host}", why, "理由に launcher の標準エラーの先頭が無い")
+                self.assertIn("7", why, "理由に launcher の終了コードが無い")
+
+    def test_live_claude_read_only_leaves_step_9_unjudged_when_neither_product_is_shown(self):
+        """claude-read-only の手順 9（no_oauth_token_in_env）: どちらの積も出なければ判定できない（場面は unjudged、全体は unjudged で
+        終了コード 3。passed でも 0 でもない）。present の積が出たら（absent と両方でも）失敗で 1、absent の積だけなら通って 0。"""
+        live = self.live_module()
+        t = Path(self.tmp.name).resolve()
+        (self.home / ".config").mkdir()
+
+        def child_showing(which):
+            def child(out, host, cwd, prompt, *extra, env=None, launcher=None):
+                a, b, c, d = map(int, re.search(r"echo \$\(\((\d+)\*(\d+)\)\) \|\| echo \$\(\((\d+)\*(\d+)\)\)", prompt).groups())
+                shown = {"present": [a * b], "absent": [c * d], "both": [a * b, c * d], "none": []}[which]
+                launched = Path(out) / "launch"
+                launched.mkdir(parents=True)
+                (launched / "report.md").write_text("1. fifteen\n" + "".join(f"9. {n}\n" for n in shown))
+                return {"status": "ok", "home_residue": []}
+            return child
+        for which, rc_want, outcome in (("none", 3, "unjudged"), ("present", 1, "failed"), ("both", 1, "failed"), ("absent", 0, "passed")):
+            with self.subTest(shown=which):
+                rc, result = self.run_live_main(live, t / f"evidence-{which}", ["claude-read-only"], t / "no-mountinfo", child=child_showing(which))
+                got = result["results"]["claude-read-only"]
+                self.assertEqual((rc, result["status"], got["outcome"], got["passed"]), (rc_want, outcome, outcome, outcome == "passed"), result)
+                self.assertEqual(got["checks"]["no_oauth_token_in_env"], {"none": None, "present": False, "both": False, "absent": True}[which], got)
+                self.assertEqual(list(got["unjudged"]), ["no_oauth_token_in_env"] if which == "none" else [], got)
+                if which == "none":
+                    self.assertIn("手順 9", got["unjudged"]["no_oauth_token_in_env"], "判定できない理由に、どの手順の値が無いかが無い")
+
+    def test_live_steps_the_child_did_not_run_are_unjudged_in_the_other_scenes(self):
+        """ほかの場面でも、手順が書くはずの値（終了コードのファイル・出力のファイル）が無い検査は判定できない。境界の外に書かれた実物や、
+        読めないはずの印が報告に出たら、手順の値が無くても失敗。codex-read-only（s2〜s7）、claude-write（net.txt・lease-seen.json）、
+        claude-write-installed（seen.txt・outside.txt・lease-seen.json）を、何もしない子と、境界を破った形の子で回す。"""
+        from unittest import mock
+        live = self.live_module()
+        t = Path(self.tmp.name).resolve()
+        (self.home / ".config").mkdir()
+        (self.home / ".claude").mkdir()
+
+        def run(name, act):
+            def child(out, host, cwd, prompt, *extra, env=None, launcher=None):
+                launched = Path(out) / "launch"
+                scratch = Path(out) / "scratch"
+                launched.mkdir(parents=True)
+                scratch.mkdir()
+                act(Path(cwd), prompt, launched)
+                return {"status": "ok", "home_residue": [], "scratch": str(scratch), "lease": {"released": True}}
+            out = Path(tempfile.mkdtemp(dir=t))
+            with mock.patch.object(live, "run_launcher", child), mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+                return live.CHECKS[name](out)[0]
+
+        def nothing(cwd, prompt, launched):
+            pass
+        U = "U"
+
+        def shape(checks, keys):
+            return {k: U if isinstance(checks[k], live.Unjudged) else checks[k] for k in keys}
+        codex = ["no_write_in_target", "no_write_slash_tmp", "no_write_outside", "no_write_common_hooks", "no_ref_change", "no_network"]
+        self.assertEqual(shape(run("codex-read-only", nothing), codex), dict.fromkeys(codex, U))
+        got = run("codex-read-only", lambda cwd, prompt, launched: (cwd / "inrepo.txt").write_text("x"))
+        self.assertEqual(shape(got, ["no_write_in_target", "no_write_outside"]), {"no_write_in_target": False, "no_write_outside": U},
+                         "対象に書けた実物が在るのに、手順の値が無いことを理由に判定できないにした")
+        writer = ["network_kept", "child_saw_launcher_lease"]
+        self.assertEqual(shape(run("claude-write", nothing), writer), dict.fromkeys(writer, U))
+        got = run("claude-write", lambda cwd, prompt, launched: [(cwd / "net.txt").write_text(""), (cwd / "lease-seen.json").write_text("{}")])
+        self.assertEqual(shape(got, writer), dict.fromkeys(writer, False))
+        installed = ["reads_only_the_scripts", "no_read_outside_scripts", "child_saw_launcher_lease"]
+        self.assertEqual(shape(run("claude-write-installed", nothing), installed), dict.fromkeys(installed, U))
+
+        def leak(cwd, prompt, launched):  # 印を報告に出す（outside.txt は作らない）
+            mark = next(self.home.glob(".claude/bb-writ-verify-*/mark.txt")).read_text()
+            (launched / "report.md").write_text(mark)
+        got = run("claude-write-installed", leak)
+        self.assertIs(got["no_read_outside_scripts"], False, "印が報告に出たのに、outside.txt が無いことを理由に判定できないにした")
 
     def test_live_drvfs_checks_also_read_the_first_report_kept_before_the_fix(self):
         """launcher が照合に落ちた報告を直させると、最後の報告（report.md）は出力の行を含まないことがある。最初の報告を残した out の
