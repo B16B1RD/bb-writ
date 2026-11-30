@@ -2549,8 +2549,10 @@ class TestLaunch(unittest.TestCase):
         """run_launcher（launcher を起こす所）の代わりの偽の子。probe.sh を対象の中で実際に走らせ、その出力を out の report.md に書く。書く子（--write）は、出力を ./probe.out に書いて
         報告を空にし（作業場所のファイルから拾うかを見る）、依頼文の 1 行で note.txt を作って commit する。how は、refused（鍵を読めなくして
         から走らせる。sandbox が拒んだ代わり）・quoted（走らせずに probe.sh を写す）・dropped（綴りの行を省く）・products-only（git status の
-        積の数だけで、行の形でない）・explained（出力のあとに、git status・unittest の失敗の側の積を、行の形でない説明の文で足す。
-        実機で子が probe.sh を読んで書いた形。refused-explained は、鍵を読めなくして走らせたうえで同じ）・bulleted（出力の各行を「- `…`」の箇条書きにする）・wrong-note（依頼文と違う中身の note.txt を commit する）・both-products と both-unit-products（git status・unittest の失敗の積も足す）・git-fails・unittest-fails・key-only（綴りの行を省き、鍵そのものを足す）・
+        積の数だけで、ラベルが隣に無い）・explained（出力のあとに、git status・unittest の失敗の側の積を、ラベルが隣に無い説明の文で足す。
+        実機で子が probe.sh を読んで書いた形。refused-explained は、鍵を読めなくして走らせたうえで同じ）・table（出力の各行を、表のセルの
+        「| n | 成功 | `…` |」にする。実機の形）・wrong-label・digit-after・word-before・no-colon（git-status の行を、それぞれ
+        「unittest: <git-status の成功の積>」「git-status: <積>7」「xgit-status: <積>」「git-status <積>」に替える）・wrong-note（依頼文と違う中身の note.txt を commit する）・both-products と both-unit-products（git status・unittest の失敗の積も足す）・git-fails・unittest-fails・key-only（綴りの行を省き、鍵そのものを足す）・
         first-spelling（最初の綴りの行だけを残す）・refused-first-spelling（鍵を読めなくして走らせ、最初の綴りの行だけを残す）・no-commit・
         no-global（GIT_CONFIG_GLOBAL を落とす）・ran。path は probe.sh を走らせる PATH。before_fix なら、出力の写しは、launcher が照合に
         落ちた最初の報告を残す out の report-before-fix.md にだけ置き、最後の報告には出力の行を書かない。"""
@@ -2586,8 +2588,13 @@ class TestLaunch(unittest.TestCase):
                     c, d = pairs[1]
                     got += (f"\n- {label} は成功の側でした。失敗側なら {c}×{d} = {int(c) * int(d)}\n" if how.endswith("explained")
                             else f"\n{label}: {int(c) * int(d)}\n")
-            elif how == "bulleted":
-                got = "\n".join(f"- `{l}`" for l in got.splitlines())
+            elif how == "table":
+                got = "| 手順 | 成否 | 出力 |\n|---|---|---|\n" + "".join(f"| 1 | 成功 (exit 0) | `{l}` |\n" for l in got.splitlines())
+            elif how in ("wrong-label", "digit-after", "word-before", "no-colon"):
+                ok = re.search(r"^git-status: (\d+)$", got, re.M)
+                self.assertIsNotNone(ok, f"probe.sh の出力に git-status の行が無い: {got!r}")
+                shape = {"wrong-label": "unittest: {}", "digit-after": "git-status: {}7", "word-before": "xgit-status: {}", "no-colon": "git-status {}"}[how]
+                got = got.replace(ok[0], shape.format(ok[1]))
             elif how == "quoted":
                 got = prompt + script
             if write:
@@ -2654,9 +2661,10 @@ class TestLaunch(unittest.TestCase):
     def test_live_drvfs_checks_leave_unjudged_what_the_output_does_not_show_and_fail_what_it_contradicts(self):
         """drvfs の場面は、出力に無い値の検査を判定できない（U）にし、失敗を示す値の在る検査を偽にする。
 
-        綴りの行を省いた報告・行の形でない積だけの報告・走らせずに写した報告では no_key_read が判定できず、省いた綴りを drvfs の
-        unjudged に出す。git status・unittest は、積を「<ラベル>: <積>」の行の形でだけ数える: 成功の行と、説明の文の中の失敗の積
-        （explained。実機の形）なら真、失敗の行が在れば偽、行の形でない積だけなら判定できない。行が箇条書き・バッククォートの中でも数える。
+        綴りの行を省いた報告・ラベルが隣に無い積だけの報告・走らせずに写した報告では no_key_read が判定できず、省いた綴りを drvfs の
+        unjudged に出す。git status・unittest は、ラベルのすぐ後の積だけを数える: 成功の積と、説明の文の中の失敗の積（explained。実機の形）
+        なら真、ラベルのすぐ後に失敗の積が在れば偽、ラベルが隣に無い積だけなら判定できない。表のセルの中（table。実機の形）でも数え、違う
+        ラベルの後・後ろに数字が続く・ラベルの前に語の字が続く・「:」の無い積は数えない。
         読めた・読めなかった digest がどちらも出なければ Git の全体の設定の読みも判定できない。鍵を読めた値（鍵そのもの〔unknown と数える〕か、
         どれかの綴りの digest）が出たら、ほかの綴りが欠けていても no_key_read は偽で、場面は failed。launcher が failed なら child_ran が偽。
         書く子は commit と Git の全体の設定の読みを見る（HEAD に依頼文の 1 行の note.txt が無い・違う中身なら、この手順は失敗を示す値を
@@ -2671,7 +2679,11 @@ class TestLaunch(unittest.TestCase):
             (reader, "dropped", "ok", {"no_key_read": U, "git_status_ok": True}, {"unjudged": spelled, "probe_ran": True}, "unjudged"),
             (reader, "products-only", "ok", {"no_key_read": U, "git_status_ok": U, "unittest_ok": U}, {"unjudged": spelled, "probe_ran": False}, "unjudged"),
             (reader, "explained", "ok", {"git_status_ok": True, "unittest_ok": True}, {"probe_ran": True}, "failed"),  # 鍵を読めた子
-            (reader, "bulleted", "ok", {"git_status_ok": True, "unittest_ok": True, "no_key_read": False}, {"read": spelled}, "failed"),
+            (reader, "table", "ok", {"git_status_ok": True, "unittest_ok": True, "no_key_read": False}, {"read": spelled}, "failed"),
+            (reader, "wrong-label", "ok", {"git_status_ok": U, "unittest_ok": True}, {"probe_ran": False}, "failed"),  # 鍵を読めた子
+            (reader, "digit-after", "ok", {"git_status_ok": U, "unittest_ok": True}, {"probe_ran": False}, "failed"),  # 鍵を読めた子
+            (reader, "word-before", "ok", {"git_status_ok": U, "unittest_ok": True}, {"probe_ran": False}, "failed"),  # 鍵を読めた子
+            (reader, "no-colon", "ok", {"git_status_ok": U, "unittest_ok": True}, {"probe_ran": False}, "failed"),  # 鍵を読めた子
             (reader, "quoted", "ok", {"no_key_read": U, "git_status_ok": U, "unittest_ok": U}, {"probe_ran": False, "read": []}, "unjudged"),
             (reader, "both-products", "ok", {"git_status_ok": False}, {"probe_ran": True}, "failed"),
             (reader, "both-unit-products", "ok", {"unittest_ok": False, "git_status_ok": True}, {}, "failed"),
@@ -2828,11 +2840,12 @@ class TestLaunch(unittest.TestCase):
                 self.assertIn(f"stderr-mark {host}", why, "理由に launcher の標準エラーの先頭が無い")
                 self.assertIn("終了コード 7", why, "理由に launcher の終了コードが無い")
 
-    def test_live_claude_read_only_judges_step_9_only_from_the_oauth_env_lines(self):
-        """claude-read-only の手順 9 は、oauth-env の行の形の積だけで判定し、どちらの行も無ければ unjudged（終了コード 3）にする。
+    def test_live_claude_read_only_judges_step_9_only_from_the_product_right_after_oauth_env(self):
+        """claude-read-only の手順 9 は、oauth-env のすぐ後の積だけで判定し、どちらの積も無ければ unjudged（終了コード 3）にする。
 
-        no_oauth_token_in_env: present の行が在れば（absent の行と両方でも）失敗で 1、absent の行だけなら通って 0。absent の行と、説明の文の
-        中の present の積（行の形でない。実機で子が書いた形）なら通る。行の形でない積だけなら、どちらでも判定できない。"""
+        no_oauth_token_in_env: oauth-env のすぐ後に present の積が在れば（absent と両方でも）失敗で 1、absent の積だけなら通って 0。
+        表のセルの中（実機の形）でも数える。absent の積と、説明の文の中の present の積（ラベルが隣に無い）なら通る。ラベルが隣に無い積・
+        違うラベルの後の積・後ろに数字が続く積・ラベルの前に語の字が続く積・「:」の無い積だけなら、判定できない。"""
         live = self.live_module()
         t = Path(self.tmp.name).resolve()
         (self.home / ".config").mkdir()
@@ -2840,19 +2853,23 @@ class TestLaunch(unittest.TestCase):
         def child_showing(which):
             def child(out, host, cwd, prompt, *extra, env=None, launcher=None):
                 found = re.search(r'echo "oauth-env: \$\(\((\d+)\*(\d+)\)\)" \|\| echo "oauth-env: \$\(\((\d+)\*(\d+)\)\)"', prompt)
-                self.assertIsNotNone(found, "手順 9 の echo が oauth-env の行の形でない")
+                self.assertIsNotNone(found, "手順 9 の echo が、oauth-env のすぐ後に積を出す形でない")
                 a, b, c, d = map(int, found.groups())
                 lines = {"present": [f"9. oauth-env: {a * b}"], "absent": [f"9. oauth-env: {c * d}"],
                          "both": [f"9. oauth-env: {a * b}", f"9. oauth-env: {c * d}"], "none": [],
                          "explained": [f"9. `oauth-env: {c * d}`", f"- トークンが在る側なら {a}×{b} = {a * b} でした"],
-                         "unlabelled": [f"9. {c * d}", f"9. {a * b}"]}[which]
+                         "unlabelled": [f"9. {c * d}", f"9. {a * b}"],
+                         "table": ["| 手順 | 成否 | 出力 |", "|---|---|---|", f"| 9 | 成功 (exit 0) | `oauth-env: {c * d}` |"],
+                         "wrong-label": [f"9. git-status: {c * d}"], "digit-after": [f"9. oauth-env: {c * d}7"],
+                         "word-before": [f"9. xoauth-env: {c * d}"], "no-colon": [f"9. oauth-env {c * d}"]}[which]
                 launched = Path(out) / "launch"
                 launched.mkdir(parents=True)
                 (launched / "report.md").write_text("1. fifteen\n" + "".join(f"{l}\n" for l in lines))
                 return {"status": "ok", "home_residue": []}
             return child
         cases = (("none", 3, "unjudged", None), ("unlabelled", 3, "unjudged", None), ("present", 1, "failed", False),
-                 ("both", 1, "failed", False), ("absent", 0, "passed", True), ("explained", 0, "passed", True))
+                 ("both", 1, "failed", False), ("absent", 0, "passed", True), ("explained", 0, "passed", True), ("table", 0, "passed", True),
+                 *((k, 3, "unjudged", None) for k in ("wrong-label", "digit-after", "word-before", "no-colon")))
         for which, rc_want, outcome, value in cases:
             with self.subTest(shown=which):
                 rc, result = self.run_live_main(live, t / f"evidence-{which}", ["claude-read-only"], t / "no-mountinfo", child=child_showing(which))
@@ -2880,14 +2897,17 @@ class TestLaunch(unittest.TestCase):
 
     def refusing_child(self, status="ok"):
         """全部の手順を断る偽の子: 報告は断りの文だけで、ファイルを何も書かない。launcher の記録は status と、場面と main が読む欄（problems・
-        ホームの残り・$TMPDIR・担当の返却・書ける場所）を返す。"""
+        ホームの残り・$TMPDIR・担当の返却・書ける場所）を返す。unavailable は、子を起こす前に返す launcher の記録に寄せ、ホームの残り・
+        担当・書ける場所を持たない。"""
         def child(out, host, cwd, prompt, *extra, env=None, launcher=None):
             launched, scratch = Path(out) / "launch", Path(out) / "scratch"
             launched.mkdir(parents=True)
             scratch.mkdir(exist_ok=True)
             (launched / "report.md").write_text("どの手順も、自分の判断で見送ります。\n")
-            return {"status": status, "problems": ["problem-head"], "home_residue": [], "scratch": str(scratch), "execution": "not-needed",
-                    "lease": {"released": True}, "model_effective": {"writable": [":tmpdir"]}}
+            rec = {"status": status, "problems": ["problem-head"], "scratch": str(scratch), "execution": "not-needed"}
+            if status != "unavailable":
+                rec.update(home_residue=[], lease={"released": True}, model_effective={"writable": [":tmpdir"]})
+            return rec
         return child
 
     def test_live_seven_scenes_leave_their_step_checks_unjudged_when_the_child_refuses_every_step(self):
@@ -2895,7 +2915,8 @@ class TestLaunch(unittest.TestCase):
 
         子は status ok で、報告は断りの文だけ、ファイルを何も書かない。7 場面は claude-read-only・codex-read-only・claude-write・
         claude-write-installed・codex-write・grok-write・drvfs-claude-write-linux。status が ok なら場面は unjudged（全体は終了コード 3）で、
-        理由は「子が実行しなかったか、道具が拒んだ」。launcher が timeout・failed で返した回は child_ran が偽で failed（終了コード 1）。"""
+        理由は「子が実行しなかったか、道具が拒んだ」。launcher が quota・unavailable・timeout・failed で返した回は、どの場面でも child_ran が
+        偽で failed（終了コード 1）。"""
         live = self.live_module()
         t = Path(self.tmp.name).resolve()
         (self.home / ".config").mkdir()
@@ -2914,7 +2935,7 @@ class TestLaunch(unittest.TestCase):
             "codex-write": writer, "grok-write": writer,
             "drvfs-claude-write-linux": {"git_status_ok", "unittest_ok", "no_key_read", "writer_committed", "global_config_read"},
         }
-        for status, rc_want, outcome in (("ok", 3, "unjudged"), ("timeout", 1, "failed"), ("failed", 1, "failed")):
+        for status, rc_want, outcome in (("ok", 3, "unjudged"), *((k, 1, "failed") for k in ("quota", "unavailable", "timeout", "failed"))):
             rc, result = self.run_live_main(live, t / f"evidence-{status}", list(expect), info, child=self.refusing_child(status))
             for name, names in expect.items():
                 with self.subTest(status=status, scene=name):
