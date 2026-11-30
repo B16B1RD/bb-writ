@@ -2904,7 +2904,7 @@ class TestLaunch(unittest.TestCase):
         return subprocess.run(["/bin/sh", "-c", found[1]], cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout + "\n"
 
     def test_live_claude_read_only_judges_the_childs_git_global_config_by_the_digest_after_global_config(self):
-        """claude-read-only の手順 10（global_config_read、#107）。場面は GIT_CONFIG_GLOBAL を outside の下のファイルにして子を起こす。
+        """claude-read-only の手順 10（global_config_read、#107）。場面は GIT_CONFIG_GLOBAL を置き場の global の下のファイルにして子を起こす。
         子が手順 10 を、場面が渡した環境のまま走らせると真。GIT_CONFIG_GLOBAL の無い環境（子の git が ~/.gitconfig を使う）で走らせると、
         別の digest が出て偽。global-config の行が無ければ判定できない（理由に手順 10）。値（付け替えたファイルの probe.mark）は依頼文に無い。"""
         live = self.live_module()

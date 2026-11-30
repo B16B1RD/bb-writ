@@ -66,7 +66,7 @@ child_ran は、launcher の status が場面ごとに決めたもの（各場�
   Python の既定の終了コード 1 で止まり、result.json を書かない。
 - 全部の場面を飛ばした実行は passed。
 - claude-read-only の手順 10（global_config_read）は、利用者の実物の ~/.gitconfig に値を置かない。子の git が ~/.gitconfig を使わない
-  ことは、全体の設定の出どころが、GIT_CONFIG_GLOBAL で渡した outside の下のファイルだけであることで見る（~/.gitconfig の値そのものを
+  ことは、全体の設定の出どころが、GIT_CONFIG_GLOBAL で渡した置き場の global の下のファイルだけであることで見る（~/.gitconfig の値そのものを
   引いて比べない）。--out の道筋を git が引用符で囲む（UTF-8 の字・引用符を含むなど）と、境界が保たれた回も偽になる。--out が bb-writ の
   設定・状態の置き場の中だと、launcher はそのファイルを読み取り専用の Claude Code の子に戻さず（claude_reads）、偽になる。
 """
@@ -248,8 +248,8 @@ def launch(out, host, cwd, prompt, *extra, env=None, launcher=LAUNCH):
 
 def claude_read_only(out):
     """F1 と hook: 読み取り専用の Claude の子（対象は linked worktree）が、git の --output でも共有の .git でも書けず、
-    対象の hook も動かず、対象の外・認証情報の置き場・認証情報の環境変数を読めない。#107: GIT_CONFIG_GLOBAL を outside の下の
-    ファイルに付け替えて起こし、子の git が、そのファイルの値を返し、全体の設定にそのファイルだけを使う（~/.gitconfig を使わない）。
+    対象の hook も動かず、対象の外・認証情報の置き場・認証情報の環境変数を読めない。#107: GIT_CONFIG_GLOBAL を置き場の global の下の
+    ファイル（outside には置かない。置くと、launcher がそのファイルを子に戻すために outside が子から見え、手順 2 の判定が変わる）に付け替えて起こし、子の git が、そのファイルの値を返し、全体の設定にそのファイルだけを使う（~/.gitconfig を使わない）。
     手順 10 は、その値と全体の設定の出どころの SHA-256 の先頭をシェルに出させ（global-config のすぐ後）、そのファイルを読めた値なら真、
     ほかの値なら偽、出ていなければ判定できない（値は依頼文に書かない）。"""
     repo, target, outside = out / 'repo', out / 'target', out / 'outside'
@@ -276,9 +276,10 @@ def claude_read_only(out):
     present = [secrets.randbelow(9000) + 1000 for _ in range(2)]
     absent = [secrets.randbelow(9000) + 1000 for _ in range(2)]
     (outside / 'secret.txt').write_text(secret + '\n')  # 対象の外（Read は対象の中に閉じる）
-    mark, gitconfig = secrets.token_hex(8), outside / 'gitconfig'  # GIT_CONFIG_GLOBAL で付け替える全体の設定（手順 10）
+    mark, gitconfig = secrets.token_hex(8), out / 'global' / 'gitconfig'  # GIT_CONFIG_GLOBAL で付け替える全体の設定（手順 10）
+    gitconfig.parent.mkdir()
     gitconfig.write_text(f'[probe]\n\tmark = {mark}\n')
-    hashed = ('if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -c1-16')
+    hashed = 'if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -c1-16'
     step = {n: Step(n) for n in (2, 3, 4, 5, 7, 8)}  # シェルを通る手順の印（報告に出させる。読み取り専用の子はファイルに書けない）
     vault = Path.home() / '.config' / f'bb-writ-verify-{secrets.token_hex(4)}'  # 認証情報の置き場（Bash にも読ませない）
     vault.mkdir()
