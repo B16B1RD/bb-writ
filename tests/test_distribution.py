@@ -229,14 +229,16 @@ class TestSkills(unittest.TestCase):
 
         reply = [x for x in section(conduct, "## 返答の形").splitlines() if x.startswith("4. 残る範囲")]
         self.assertEqual(len(reply), 1, "skills/conduct/SKILL.md の返答の形に「4. 残る範囲」の行が 1 つでない")
-        for mark in ("Issue の候補", "起票するかは聞かない", "「やらないこと」"):
+        for mark in ("Issue の候補", "テスト・文・2 には示さない", "起票するかは聞かない", "「やらないこと」"):
             self.assertTrue(mark in reply[0], f"skills/conduct/SKILL.md の返答の形の 4 に「{mark}」が無い")
 
         point = "`conduct` の「やらないこと」"
         places = (("skills/playbook-verify/SKILL.md", "**前例を写す変更。**", "playbook-verify の前例を写す変更"),
                   ("skills/playbook-verify/SKILL.md", "- **直す:**", "playbook-verify の成果物の検証の「直す」"),
                   ("skills/playbook-verify/SKILL.md", "- **範囲の外れは、言い直さずに外す:**", "playbook-verify の成果物の検証の「範囲の外れ」"),
+                  ("skills/playbook-verify/SKILL.md", "扱いはこの 3 つだけで", "playbook-verify の成果物の検証の「扱いはこの 3 つだけ」"),
                   ("skills/playbook-verify/SKILL.md", "- 4 の各項目と、2 に書いた", "playbook-verify の返す前の判定の「4 の各項目と…」"),
+                  ("skills/playbook-deliver/SKILL.md", "- **PR のレビューに応える", "playbook-deliver の「PR のレビューに応える」"),
                   ("skills/interrogate/SKILL.md", "- **指摘に重さと由来を付ける。**", "interrogate の 5 の「指摘に重さと由来を付ける」"),
                   ("skills/principle-never-block-on-the-human/SKILL.md", "- 依頼の範囲の問題はその場で直して報告する。",
                    "principle-never-block-on-the-human の範囲の外の問題の行"),
@@ -250,7 +252,7 @@ class TestSkills(unittest.TestCase):
         texts = {p.parent.name: p.read_text(encoding="utf-8") for p in sorted((ROOT / "skills").glob("*/SKILL.md"))}
         texts["AGENTS.md"] = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         for name, text in texts.items():  # #104 で退いた文（範囲の外を同じ仕事で直させる・起票を利用者に確認させる）
-            for old in ("範囲の外で見つけた穴も", "範囲の外の穴を次の依頼に回さない", "起票は利用者に確認する"):
+            for old in ("範囲の外で見つけた穴も", "範囲の外の穴を次の依頼に回さない", "起票は利用者に確認する", "起票の許可を返答の 4(b) で聞く"):
                 self.assertFalse(old in text, f"{name} に、#104 で退いた句「{old}」が残っている")
 
 
