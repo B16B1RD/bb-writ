@@ -198,7 +198,7 @@ class TestSkills(unittest.TestCase):
         """依頼の範囲の外で見つけたことを、同じ仕事で直すか Issue の候補にするかが、スキルの文によって割れていた。指揮者は毎回、
         起票するかを利用者に聞いて返した（#104）。範囲の中と外の境は `conduct` の「やらないこと」の 1 か所に置き、ほかの文はそこを指す。
         見るのは次の 5 つだけ。境の定義の目印の句が「やらないこと」の節に在ること。返答の形の 4 に候補の句が在ること。指す箇所ごとに
-        指す句が在ること。playbook-verify の返す前の判定に、候補を閉じたものとする句が在ること。同じ仕事で直す側の退いた句が無いこと。
+        指す句が在ること。playbook-verify の返す前の判定に、候補を閉じたものとする句が在ること。退いた句（同じ仕事で直させる句・起票を利用者に確認させる句）が無いこと。
         守らない範囲: 目印の句を残したまま意味を変える書き換え（「候補は毎回起票する」を足すなど）と、指す句の周りの文の意味は見ない。
         ほかのスキルに足した境の定義の写し、退いた句と違う言い回しで同じ仕事で直させる文、対象（skills/*/SKILL.md と AGENTS.md）の外の
         文書は見ない。読んだモデルが従うかも見ない。目印の文を書き換えたら、ここの目印も直す。"""
@@ -233,7 +233,8 @@ class TestSkills(unittest.TestCase):
             self.assertTrue(mark in reply[0], f"skills/conduct/SKILL.md の返答の形の 4 に「{mark}」が無い")
 
         point = "`conduct` の「やらないこと」"
-        places = (("skills/playbook-verify/SKILL.md", "- **直す:**", "playbook-verify の成果物の検証の「直す」"),
+        places = (("skills/playbook-verify/SKILL.md", "**前例を写す変更。**", "playbook-verify の前例を写す変更"),
+                  ("skills/playbook-verify/SKILL.md", "- **直す:**", "playbook-verify の成果物の検証の「直す」"),
                   ("skills/playbook-verify/SKILL.md", "- **範囲の外れは、言い直さずに外す:**", "playbook-verify の成果物の検証の「範囲の外れ」"),
                   ("skills/playbook-verify/SKILL.md", "- 4 の各項目と、2 に書いた", "playbook-verify の返す前の判定の「4 の各項目と…」"),
                   ("skills/interrogate/SKILL.md", "- **指摘に重さと由来を付ける。**", "interrogate の 5 の「指摘に重さと由来を付ける」"),
