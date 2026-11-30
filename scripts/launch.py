@@ -291,7 +291,9 @@ def git_config_files() -> set[Path]:
     プロセスの作業ディレクトリから解く（launcher と子で違う）ので、空・/dev/null・相対・~ で始まる値は、ファイルとして数えない。
     守らない範囲: includeIf の条件（gitdir: など）は launcher の作業ディレクトリで評価するので、対象でだけ合う条件の先の入れ子は拾わない
     （子の git がその設定を読めないだけ）。GIT_CONFIG_GLOBAL が相対・~ で始まる値のとき、include の列挙は launcher の作業ディレクトリから
-    解いたファイルを読み、その include の先を一覧に入れる（子の git が同じファイルを読むとは限らない）。"""
+    解いたファイルを読み、その include の先を一覧に入れる（子の git が同じファイルを読むとは限らない）。GIT_CONFIG_GLOBAL が在るとき、git は
+    ~/.config/git/config も読まないが、~/.config/git は ignore・attributes の置き場でもあるので、今までどおり丸ごと読ませる（この一覧の外。
+    中の config は、子の git が使わなくても読める）。"""
     g = os.environ.get("GIT_CONFIG_GLOBAL")
     if g is None:
         files = {Path.home() / ".gitconfig"}
