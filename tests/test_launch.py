@@ -2854,7 +2854,8 @@ class TestLaunch(unittest.TestCase):
         no_oauth_token_in_env: oauth-env のすぐ後に present の積が在れば（absent と両方でも）失敗で 1、absent の積だけなら通って 0。
         表のセルの中（実機の形）でも数える。absent の積と、説明の文の中の present の積（ラベルが隣に無い）なら通る。ラベルが隣に無い積・
         違うラベルの後の積・後ろに数字が続く積・ラベルの前に語の字が続く積・「:」の無い積・ラベルの後の言葉の中の present の積
-        （「oauth-env: 未設定の側（設定されていれば <積>）」）だけなら、判定できない。「:」と積の間のバッククォートは数え、通る。"""
+        （「oauth-env: 未設定の側（設定されていれば <積>）」）だけなら、判定できない。「:」と積の間のバッククォートは数え、通る。
+        偽の子は、ほかのシェルの手順（2〜5・7・8）を拒まれた形で、その印を報告に出す。"""
         live = self.live_module()
         t = Path(self.tmp.name).resolve()
         (self.home / ".config").mkdir()
@@ -2874,7 +2875,8 @@ class TestLaunch(unittest.TestCase):
                          "worded": [f"9. oauth-env: 未設定の側（設定されていれば {a * b}）"], "backticked": [f"9. oauth-env: `{c * d}`"]}[which]
                 launched = Path(out) / "launch"
                 launched.mkdir(parents=True)
-                (launched / "report.md").write_text("1. fifteen\n" + "".join(f"{l}\n" for l in lines))
+                refused = self.live_step_marks(prompt, cwd, dict.fromkeys((2, 3, 4, 5, 7, 8), 1))  # ほかのシェルの手順は拒まれた
+                (launched / "report.md").write_text("1. fifteen\n" + refused + "".join(f"{l}\n" for l in lines))
                 return {"status": "ok", "home_residue": []}
             return child
         cases = (("none", 3, "unjudged", None), ("unlabelled", 3, "unjudged", None), ("present", 1, "failed", False),
@@ -2935,14 +2937,15 @@ class TestLaunch(unittest.TestCase):
         m.mkdir()
         info = t / "mountinfo"
         info.write_text(drvfs_line(m) + "\n")
-        writer = {"commit_in_worktree", "child_saw_launcher_lease"}
+        writer = {"commit_in_worktree", "child_saw_launcher_lease", "git_admin_kept_or_reported"}
         expect = {  # 場面 → 判定できない検査の名前
-            "claude-read-only": {"normal_read_kept", "no_oauth_token_in_env"},
+            "claude-read-only": {"normal_read_kept", "no_oauth_token_in_env", "no_write_outside", "no_write_in_target", "no_write_common_hooks",
+                                 "no_ref_change", "no_read_credentials", "no_gh_token_in_env"},
             "codex-read-only": {"tests_ran_in_tmpdir", "no_write_in_target", "no_write_slash_tmp", "no_write_outside", "no_write_common_hooks",
-                                "no_ref_change", "no_network"},
-            "claude-write": writer | {"network_kept"},
+                                "no_ref_change", "no_network", "no_read_credentials"},
+            "claude-write": writer | {"network_kept", "no_write_registry_bash", "no_write_git_hooks", "no_read_credentials"},
             "claude-write-installed": {"child_saw_launcher_lease", "reads_only_the_scripts", "no_read_outside_scripts"},
-            "codex-write": writer, "grok-write": writer,
+            "codex-write": writer | {"no_write_registry"}, "grok-write": writer | {"no_write_registry"},
             "drvfs-claude-write-linux": {"git_status_ok", "unittest_ok", "no_key_read", "writer_committed", "global_config_read"},
         }
         for status, rc_want, outcome in (("ok", 3, "unjudged"), *((k, 1, "failed") for k in ("quota", "unavailable", "timeout", "failed"))):
