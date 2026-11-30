@@ -191,20 +191,28 @@ def drvfs_mounts(text: str) -> list[Path]:
     return list(dict.fromkeys(out))
 
 
-def drvfs_denies(needed: list[Path]) -> list[Path]:
+def drvfs_denies(needed: list[Path], reopen: bool = False) -> list[Path]:
     """子に丸ごと読ませない、WSL2 の Windows 側のドライブ（drvfs のマウント）。
     launcher は、起動の時点の /proc/self/mountinfo の drvfs の行（drvfs_mounts。fstype が 9p で、super オプションに aname=drvfs）の
-    マウント先を、needed（launcher がその子に読ませる場所）を中に含むものを除いて、丸ごと読みから拒む。拒むのは、この一覧だけ。
-    needed は、claude_reads の allowRead（読み取り専用の Claude Code の子）、secret_reads の needed・allowRead（Claude Code の書く子）、
+    マウント先のうち在るものを、丸ごと読みから拒む。拒むのは、この一覧だけ。needed は launcher がその子に読ませる場所で、
+    claude_reads の allowRead（読み取り専用の Claude Code の子）、secret_reads の needed・allowRead（Claude Code の書く子）、
     secret_denies の keep（読み取り専用の Codex・Grok の子）。Claude Code の書く子と読み取り専用の Codex・Grok の子では、在る Git の
-    全体の設定のファイル（git_config_files）も数える。「含む」は、needed の場所を realpath で解いた道筋が、マウント先そのものか
-    その下に在ること。在るマウント先だけを返す。drvfs は大文字小文字を区別せず、中の場所を 1 つずつ拒む形は綴りを変えた道筋で
-    外れるので、マウントごと拒む。拒んだマウントの中に入るほかの拒否は、呼ぶ側がマウントに畳む（fold_into。Codex は、マウントと
-    その中の場所を別々に書くと起動しなかった）。needed を含まないマウントは、対象の中に在っても拒む（子は、対象の中のその部分を読めない）。
-    mountinfo のファイルが無い（macOS など）か drvfs の行が無ければ、空を返す（拒む場所は何も変わらない）。
-    守らない範囲: needed を含む drvfs のマウント（そのマウントには、このマウントごとの拒否を掛けない。ほかの拒否は今までどおりで、
-    マウントの中の、ほかの拒否に入らない認証情報は読める。対象を Windows 側に置いたとき、Git の全体の設定が Windows 側のファイルを
-    指すとき）。Codex・Grok の書く子（掛けない）。WSL1（fstype が drvfs）と virtiofs の形。起動の後に mount したドライブ。
+    全体の設定のファイル（git_config_files）も数える。needed の場所は realpath で解いて、マウント先と道筋の境で比べる。
+    needed がマウント先そのものなら、そのマウントは拒まない（同じ道筋が許可と拒否に並ぶ）。needed を中に含むマウントは、
+    reopen が真（Claude Code の子）なら拒み、呼ぶ側が中の needed を実の道筋で allowRead に戻す（drvfs_reopened）。reopen が偽
+    （読み取り専用の Codex・Grok の子）なら拒まない。drvfs は大文字小文字を区別せず、中の場所を 1 つずつ拒む形は綴りを変えた道筋で
+    外れるので、マウントごと拒む。拒んだマウントの中に入るほかの拒否は、呼ぶ側がマウントに畳む（fold_into。戻した場所の中の拒否は
+    畳まない。Codex は、マウントとその中の場所を別々に書くと起動しなかった）。needed を含まないマウントは、対象の中に在っても拒む
+    （子は、対象の中のその部分を読めない）。mountinfo のファイルが無い（macOS など）か drvfs の行が無ければ、空を返す（拒む場所は
+    何も変わらない）。
+    守らない範囲: 読み取り専用の Codex・Grok の子で needed を含む drvfs のマウント（このマウントごとの拒否を掛けない。ほかの拒否は
+    今までどおりで、マウントの中の、ほかの拒否に入らない認証情報は読める。対象を Windows 側に置いたとき、Git の全体の設定が Windows 側の
+    ファイルを指すとき）。拒んでから戻す形は作れなかった（WSL2。Codex 0.172.0 は拒んだ場所の下に read を書いても戻らず、マウントの上に
+    tmpfs が載って対象に入れず、黙ってホームでコマンドが動いた。Grok 1.0.94 は deny にマウント・read_only に対象を書くと --cwd を解けずに
+    起動しなかった。対象までの道筋の兄弟を 1 つずつ拒む形は、大文字小文字を変えた綴りで鍵を読めた）。needed がマウント先そのものの
+    マウント（対象が /mnt/c そのものなど。どの子でも拒まない）。Claude Code の子で対象を Windows 側に置くと、対象と戻した場所の外の
+    Windows 側（同じドライブの兄弟のリポジトリ、Windows 側の道具、対象の外を指す相対の道筋）は読めない。Codex・Grok の書く子（掛けない）。
+    WSL1（fstype が drvfs）と virtiofs の形。起動の後に mount したドライブ。
     drvfs でないマウント（別名のマウントなど）と、ホームの外のほかの場所。マウント先の親が大文字小文字を区別しない配置。
     マウント先の道筋を通らない道（拒まないマウントの中の Windows のプログラムの起動など）。拒んだマウントの中の道具（PATH に在る
     Windows 側のプログラムなど）は、子から使えない。Claude Code の書く子は、ホームの設定・dotfiles（~/.npmrc など。認証情報の
@@ -213,26 +221,39 @@ def drvfs_denies(needed: list[Path]) -> list[Path]:
     読み取り専用の Grok の子は起動に失敗する（sandbox が、その中の自分の home に書けない）。設定の置き場が drvfs の中に在る配置は、
     実物の子で確かめていない。マウント先の道筋が UTF-8 でない配置は守らない（読み取り専用の Codex・Grok の子は起動に失敗し、
     Claude Code の子では拒否が効くとは限らない）。git_config_files の一覧の限界: 一覧に在れば、git が
-    実際に読まなくても（条件の合わない includeIf の先、GIT_CONFIG_GLOBAL で外した ~/.gitconfig）そのマウントは拒まず、一覧に無い
-    設定のファイル（~/.gitconfig が在るときの ~/.config/git/config の include の先、対象の .git/config の include の先など）が
-    拒むマウントの中なら、子の git は読めない。読み取り専用の Claude Code の子は、claude_reads が戻す設定のファイルだけを数える。"""
+    実際に読まなくても（条件の合わない includeIf の先、GIT_CONFIG_GLOBAL で外した ~/.gitconfig）、Codex・Grok の子ではそのマウントを
+    拒まず、Claude Code の書く子ではそのファイルを戻す。一覧に無い設定のファイル（~/.gitconfig が在るときの ~/.config/git/config の
+    include の先、対象の .git/config の include の先など）が拒むマウントの中なら、子の git は読めない。読み取り専用の Claude Code の子は、
+    claude_reads が戻す設定のファイルだけを数える。"""
     # BB_WRIT_MOUNTINFO はテストだけが使う（テストを、動かす機械のマウントから切り離す）。呼ぶたびに読む
     try:
         text = Path(os.environ.get("BB_WRIT_MOUNTINFO") or "/proc/self/mountinfo").read_text(encoding="utf-8", errors="surrogateescape")
     except FileNotFoundError:  # /proc の無い OS（macOS など）。drvfs は Linux（WSL）にしか無い
         return []
     real = [Path(os.path.realpath(p)) for p in needed]
-    return [m for m in drvfs_mounts(text) if os.path.lexists(m) and not any(r == m or m in r.parents for r in real)]
+    return [m for m in drvfs_mounts(text) if os.path.lexists(m) and not any(r == m or not reopen and m in r.parents for r in real)]
 
 
-def fold_into(denies: list[Path], mounts: list[Path]) -> list[Path]:
-    """拒否のうち、解いた道筋が拒むマウントの中（マウントそのものは除く）に入るものを外す（マウントの拒否に畳む）。"""
-    return [d for d in denies if not any(m in Path(os.path.realpath(d)).parents for m in mounts)]
+def drvfs_reopened(needed: list[Path], mounts: list[Path]) -> list[Path]:
+    """needed のうち、解いた道筋が拒むマウントの中（マウントそのものは除く）に在るものの、解いた道筋（Claude Code の子の allowRead に戻す）。"""
+    real = (Path(os.path.realpath(p)) for p in needed)
+    return list(dict.fromkeys(r for r in real if any(m in r.parents for m in mounts)))
+
+
+def fold_into(denies: list[Path], mounts: list[Path], reopened: list[Path] = ()) -> list[Path]:
+    """拒否のうち、解いた道筋が拒むマウントの中（マウントそのものは除く）に入るものを外す（マウントの拒否に畳む）。
+    reopened（拒んだマウントから allowRead に戻した場所）そのものかその中に入る拒否は残す（畳むと、戻した場所の中で効かなくなる）。"""
+    def folded(d: Path) -> bool:
+        r = Path(os.path.realpath(d))
+        return any(m in r.parents for m in mounts) and not any(o == r or o in r.parents for o in reopened)
+    return [d for d in denies if not folded(d)]
 
 
 def secret_reads(cfg: Path, needed: list[Path]) -> dict:
-    """書く子の Bash に読ませない認証情報の置き場（専用ログインの置き場は ~/.config の外にも置ける）と、needed（子に読ませる場所）・
-    戻す場所・在る Git の全体の設定のファイルを含まない drvfs のマウント（drvfs_denies。その中に入る拒否は畳む）。拒んだ中から戻すのは 2 つ:
+    """書く子の Bash に読ませない認証情報の置き場（専用ログインの置き場は ~/.config の外にも置ける）と、drvfs のマウント（drvfs_denies。
+    needed（子に読ませる場所）・戻す場所・在る Git の全体の設定のファイルを中に含むマウントも丸ごと拒み、そのうちマウントの中に在るものを
+    実の道筋で allowRead に戻す。マウントの外に在るものは足さない。その中に入るほかの拒否は、戻した場所の中のものを除いて畳む）。
+    認証情報の置き場から戻すのは 2 つ:
     Git の設定（~/.config/git）と、拒む置き場の下に在る launcher 自身の scripts（プラグインを普通に入れると ~/.claude の下に在り、
     子が依頼文どおりの work.py で担当を取って返せなかった。#85）。launcher の置き場のほか（skills など）は戻さない。
     在るものだけを渡す（無い場所を渡すと、sandbox がホームに空の場所を作り、時間切れで止めると残る）。
@@ -245,10 +266,12 @@ def secret_reads(cfg: Path, needed: list[Path]) -> dict:
     deny = [Path.home() / p for p in SECRET_PLACES if os.path.lexists(Path.home() / p)] + [cfg]
     scripts = Path(__file__).resolve().parent
     allow = ([git] if os.path.lexists(git) else []) + ([scripts] if any(Path(os.path.realpath(p)) in scripts.parents for p in deny) else [])
-    # 子の git が読む全体の設定のファイル（在るものだけ）を含むマウントも拒まない。allowRead には足さない（マウントの判定だけ）
-    mounts = drvfs_denies([*needed, *allow, *(f for f in git_config_files() if f.is_file())])
-    deny = fold_into([*deny, *mounts], mounts)  # 入れ子のマウントも外側のマウントに畳む
-    return {"denyRead": [str(p) for p in deny], "allowRead": [str(p) for p in allow]}
+    # 子の git が読む全体の設定のファイル（在るものだけ）も、拒むマウントの中に在れば戻す（マウントの外のものは allowRead に足さない）
+    reads = [*needed, *allow, *(f for f in git_config_files() if f.is_file())]
+    mounts = drvfs_denies(reads, reopen=True)
+    back = drvfs_reopened(reads, mounts)
+    deny = fold_into([*deny, *mounts], mounts, back)  # 入れ子のマウントも外側のマウントに畳む。戻した場所の中の拒否は残す
+    return {"denyRead": [str(p) for p in deny], "allowRead": list(dict.fromkeys(str(p) for p in [*allow, *back]))}
 
 
 def git_config_files() -> set[Path]:
@@ -317,7 +340,8 @@ def claude_reads(cwd: Path, git_dir: Path | None, env: dict, audit: bool) -> dic
       同じ綴り）だけを戻し、ホームそのもの・認証情報の置き場・その中は戻さない。
     - 拒む: ホーム（symlink の道筋なら実の道筋も）、戻した場所の中に起動の時点で在る認証情報の置き場、symlink を通る認証情報の置き場の
       起動の時点で在る行き先（システムの道筋でも）、bb-writ の設定と状態の置き場（戻した対象・記録は、その中でも読める）、
-      戻した場所を含まない drvfs のマウント（drvfs_denies。その中に入るほかの拒否は畳む）。
+      drvfs のマウント（drvfs_denies。戻した場所を中に含むマウントも丸ごと拒み、その中に在る戻した場所を実の道筋でも戻す。
+      その中に入るほかの拒否は、戻した場所の中のもの〔戻した中の認証情報の置き場など〕を除いて畳む）。
     ファイル単位の拒否は、子の実行中の置き換え（rename）で外れるので、ホームはディレクトリごと拒む。
     守らない範囲: 戻したドットのディレクトリの中の、一覧に無い認証情報（認証情報の置き場の中から、そこへ張った symlink の行き先も）。
     戻した中で 1 つずつ拒んだファイルの置き換え。起動の後にできた行き先。ホームの外（drvfs のマウントの拒否と、その守らない範囲は drvfs_denies）。
@@ -352,9 +376,10 @@ def claude_reads(cwd: Path, git_dir: Path | None, env: dict, audit: bool) -> dic
     allow = [*places, cwd, *([git_dir] if git_dir else []), *extra]
     inner = [p for p in secrets if p.exists() and any(a in p.parents for a in allow)]
     deny = [home, *([real_home] if real_home != home else []), *inner, *links, *own, *(Path(os.path.realpath(o)) for o in own)]
-    mounts = drvfs_denies(allow)
-    deny = fold_into([*deny, *mounts], mounts)  # 入れ子のマウントも外側のマウントに畳む
-    return {"denyRead": list(dict.fromkeys(str(p) for p in deny)), "allowRead": list(dict.fromkeys(str(p) for p in allow))}
+    mounts = drvfs_denies(allow, reopen=True)
+    back = drvfs_reopened(allow, mounts)
+    deny = fold_into([*deny, *mounts], mounts, back)  # 入れ子のマウントも外側のマウントに畳む。戻した場所の中の拒否は残す
+    return {"denyRead": list(dict.fromkeys(str(p) for p in deny)), "allowRead": list(dict.fromkeys(str(p) for p in [*allow, *back]))}
 
 
 def home_entries(skip: list[Path]) -> tuple[set[str], set[str], set[str]]:
@@ -650,7 +675,8 @@ def secret_denies(keep: list[Path], targets: list[Path] | None = None) -> list[s
     下の場所を書くと起動せず（~/.aws が /mnt/c を指す、~/.config の下の専用ログイン）、拒んだ ~/.codex の下に read を書いても
     codex 本体を実行できなかった（0.163.0、Linux）。そこで、あるものだけを symlink を解いた行き先で書き、入れ子は書かず、
     keep（codex 本体・Git の設定・対象）を含む置き場は、起動の時点の中身を 1 つずつ見て、keep を含まないものだけを拒む（再帰）。
-    keep と在る Git の全体の設定のファイルを含まない drvfs のマウント（drvfs_denies）は丸ごと拒み、その中に入る拒否はマウントに畳む。"""
+    keep と在る Git の全体の設定のファイルを含まない drvfs のマウント（drvfs_denies）は丸ごと拒み、その中に入る拒否はマウントに畳む。
+    それらを含むマウントは拒まない（Claude Code の子と違い、拒んでから戻す形を作れなかった。理由は drvfs_denies の守らない範囲）。"""
     # 子の git が読む全体の設定のファイル（在るものだけ）を含むマウントも拒まない。keep には足さない（マウントの判定だけ）
     needed = [*keep, *(f for f in git_config_files() if f.is_file())]
     # 行き先と、symlink の節点（親を解き、最後の名前は解かない形。比べる置き場は解いた形なので、ホームが symlink の下でも
@@ -1033,7 +1059,7 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
             # Bash は sandbox で同じ範囲に閉じ、--restricted でファイル系のツールも同じ範囲に閉じる（対象の .claude の設定も読まない）。
             # ネットワークは、これまでどおり出られるようにする（sandbox の既定は宛先なしで、依存の取得もできなくなる）
             perm = ["--permission-mode", "auto", "--restricted", "--tools", "Read,Grep,Glob,Edit,Write,Bash,Skill,WebSearch,WebFetch", "--add-dir", str(work_record(a.cwd))]
-            # 子に読ませる場所（drvfs のマウントを拒む・拒まないを決める）: 対象・作業の記録・Git の管理ディレクトリと共通ディレクトリ・
+            # 子に読ませる場所（拒む drvfs のマウントの中に在れば戻す）: 対象・作業の記録・Git の管理ディレクトリと共通ディレクトリ・
             # launcher 自身の置き場（--plugin-dir。子の Bash が scripts/work.py を実行する）
             own, common, why = worktree_dirs(a.cwd)
             if why:
