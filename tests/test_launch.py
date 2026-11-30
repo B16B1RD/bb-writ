@@ -6998,11 +6998,12 @@ launch.claude_reads = claude_reads
         ほかの変数の値は記録しない（assert が落ちたとき、プロキシなどの値をログに出さない）。"""
         return json.loads(Path(str(self.args_file) + ".gitenv").read_text())
 
-    def child_git_mark(self, real_git, env):
+    def child_git_mark(self, real_git, env, scope=("--global",)):
         """子に渡った環境 env（child_env）のまま、子の作業ディレクトリで、実物の git（real_git。PATH を変える前に引いた絶対パス）で
         全体の設定から引いた probe.mark の (全部の値と出どころの行, git の標準エラー)。終了コードは 0 か 1（値が無い）であることを見る
-        （git が 128 などで何も出さなかった回を、値が無いに数えない）。"""
-        p = subprocess.run([real_git, "config", "--global", "--show-origin", "--get-all", "probe.mark"], env=env, cwd=self.cwd,
+        （git が 128 などで何も出さなかった回を、値が無いに数えない）。scope を () にすると、普段の git と同じく範囲を付けずに引く
+        （--global は include を辿らない。git 2.43 で、~/.config/git/config の include の先の値は --global では返らなかった）。"""
+        p = subprocess.run([real_git, "config", *scope, "--show-origin", "--get-all", "probe.mark"], env=env, cwd=self.cwd,
                            capture_output=True, text=True)
         self.assertIn(p.returncode, (0, 1), f"子に渡った環境の git config が、値の有無でない理由で終わった。git の標準エラー: {p.stderr}")
         return p.stdout.splitlines(), p.stderr
@@ -7070,6 +7071,101 @@ launch.claude_reads = claude_reads
                                      f"付け替えていない起動の子の環境の git が、~/.gitconfig の値を返さない。git の標準エラー: {err}")
                 else:
                     self.assertNotIn(str(home / ".gitconfig"), self.denied_by(host), f"付け替えていない起動で、~/.gitconfig が {host} の子の拒む一覧に在る")
+
+    def git_include_in_mount(self, mount: Path, mark: str) -> Path:
+        """drvfs の偽のマウント先 mount（ホームの外）の中に、probe.mark = mark を書いた include の先 inc を置き、その道筋を返す。"""
+        mount.mkdir(parents=True)
+        (mount / "inc").write_text(f"[probe]\n\tmark = {mark}\n")
+        return mount / "inc"
+
+    def assert_git_include_counted(self, host, extra, inc: Path, counted: bool):
+        """直前に起こした子で、launcher が Git の全体の設定の include の先 inc（drvfs の偽のマウントの中）を数えたか（counted）。
+        Claude Code の子は、inc を含むマウントを拒み、数えたときだけ inc を読める。読み取り専用の Codex・Grok の子は、数えたときだけ
+        inc を含むマウントを拒まない（test_the_git_global_config_inside_a_drvfs_mount_is_counted_by_the_children_that_count_it の見方）。"""
+        denied, mount = self.denied_by(host), str(inc.parent)
+        kind = f"{host} {' '.join(extra)}".strip()
+        if host == "claude":
+            self.assertIn(mount, denied, f"{kind} の子で、include の先を含むマウント {inc.parent.name} が拒む一覧に無い")
+            self.assertEqual(claude_readable(inc, self.claude_fs()), counted,
+                             f"{kind} の子が、子の git が読む include の先 {inc} を読めない" if counted
+                             else f"{kind} の子が、子の git が読まない include の先 {inc} を読める")
+        else:
+            self.assertEqual(mount in denied, not counted,
+                             f"{kind} の子で、子の git が読む include の先 {inc} を含むマウントが拒む一覧に在る" if counted
+                             else f"{kind} の子で、子の git が読まない include の先 {inc} を含むマウントが拒む一覧に無い")
+
+    def test_read_only_children_count_the_git_config_their_git_reads_when_xdg_config_home_is_relocated(self):
+        """XDG_CONFIG_HOME をホームの外に付け替え、~/.gitconfig も GIT_CONFIG_GLOBAL も無い起動（#110）。読み取り専用の子
+        （Claude Code・Codex・Grok）の環境に XDG_CONFIG_HOME は無く、その環境のまま実物の git で設定を引くと、~/.config/git/config の
+        include の先 H の値だけが返る（$XDG_CONFIG_HOME/git/config の include の先 X の値は返らない）。launcher は H を数え、X を数えない
+        （子の git が読む設定と、子に読ませる設定がそろう）。"""
+        real_git = shutil.which("git")
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        x_inc, h_inc = self.git_include_in_mount(t / "win-x", "xdg"), self.git_include_in_mount(t / "win-h", "home-xdg")
+        xdg = t / "xdg"
+        (xdg / "git").mkdir(parents=True)
+        (xdg / "git" / "config").write_text(f"[include]\n\tpath = {x_inc}\n")
+        (home / ".config" / "git").mkdir(parents=True)
+        (home / ".config" / "git" / "config").write_text(f"[include]\n\tpath = {h_inc}\n")
+        info = self.mountinfo(x_inc.parent, h_inc.parent)
+        for host in ("claude", "codex", "grok"):
+            with self.subTest(host=host):
+                rc, rec = self.run_launch(host, cwd=self.grok_target() if host == "grok" else None,
+                                          env_extra={"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": str(xdg), "BB_WRIT_MOUNTINFO": str(info)})
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                env = self.child_env()
+                self.assertNotIn("XDG_CONFIG_HOME", env, f"読み取り専用の {host} の子に、親の XDG_CONFIG_HOME が渡っている")
+                lines, err = self.child_git_mark(real_git, env, scope=())
+                self.assertEqual(lines, [f"file:{h_inc}\thome-xdg"],
+                                 f"子に渡った環境の git が、~/.config/git/config の include の先の値だけを返さない。git の標準エラー: {err}")
+                self.assert_git_include_counted(host, (), h_inc, True)
+                self.assert_git_include_counted(host, (), x_inc, False)
+
+    def test_read_only_children_count_the_xdg_git_config_their_git_reads_beside_the_home_gitconfig(self):
+        """~/.gitconfig が在り、~/.config/git/config も在って include の先 H を持つ起動（XDG_CONFIG_HOME は偽のホームの .config を
+        指すか、無い。#110）。git は、範囲を付けずに引くと全体の設定を 2 つとも読む。読み取り専用の子（Claude Code・Codex・Grok）の環境の
+        まま実物の git で引くと H の値が返り、launcher は H を数える。"""
+        real_git = shutil.which("git")
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        h_inc = self.git_include_in_mount(t / "win-h", "home-xdg")
+        (home / ".gitconfig").write_text("[probe]\n\tmark = home\n")
+        (home / ".config" / "git").mkdir(parents=True)
+        (home / ".config" / "git" / "config").write_text(f"[include]\n\tpath = {h_inc}\n")
+        info = self.mountinfo(h_inc.parent)
+        for xdg in (str(home / ".config"), None):
+            for host in ("claude", "codex", "grok"):
+                with self.subTest(xdg=xdg, host=host):
+                    rc, rec = self.run_launch(host, cwd=self.grok_target() if host == "grok" else None,
+                                              env_extra={"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": xdg, "BB_WRIT_MOUNTINFO": str(info)})
+                    self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                    lines, err = self.child_git_mark(real_git, self.child_env(), scope=())
+                    self.assertIn(f"file:{h_inc}\thome-xdg", lines,
+                                  f"子に渡った環境の git が、~/.config/git/config の include の先の値を返さない。git の標準エラー: {err}")
+                    self.assertIn(f"file:{home / '.gitconfig'}\thome", lines, f"子に渡った環境の git が、~/.gitconfig の値を返さない。git の標準エラー: {err}")
+                    self.assert_git_include_counted(host, (), h_inc, True)
+
+    def test_the_claude_writer_gets_the_relocated_xdg_config_home_and_counts_its_git_config(self):
+        """XDG_CONFIG_HOME をホームの外に付け替え、~/.gitconfig も GIT_CONFIG_GLOBAL も無い起動の Claude Code の書く子（#110）。子の環境に
+        同じ XDG_CONFIG_HOME が渡り、launcher は $XDG_CONFIG_HOME/git/config の include の先 X を数え（X を含むマウントを拒んで X を戻す）、
+        子の git が読まない ~/.config/git/config の include の先 H は数えない。"""
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        x_inc, h_inc = self.git_include_in_mount(t / "win-x", "xdg"), self.git_include_in_mount(t / "win-h", "home-xdg")
+        xdg = t / "xdg"
+        (xdg / "git").mkdir(parents=True)
+        (xdg / "git" / "config").write_text(f"[include]\n\tpath = {x_inc}\n")
+        (home / ".config" / "git").mkdir(parents=True)
+        (home / ".config" / "git" / "config").write_text(f"[include]\n\tpath = {h_inc}\n")
+        info = self.mountinfo(x_inc.parent, h_inc.parent)
+        target = self.drvfs_target(True, t / "work", "w")
+        rc, rec = self.run_launch("claude", extra=["--write"], cwd=target,
+                                  env_extra={"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": str(xdg), "BB_WRIT_MOUNTINFO": str(info)})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        self.assertEqual(self.child_env().get("XDG_CONFIG_HOME"), str(xdg), "Claude Code の書く子に、親の XDG_CONFIG_HOME が同じ値で渡っていない")
+        self.assert_git_include_counted("claude", ("--write",), x_inc, True)
+        self.assert_git_include_counted("claude", ("--write",), h_inc, False)
 
     def test_git_global_config_values_that_name_no_usable_file_count_neither_the_home_gitconfig_nor_a_path_the_launcher_resolved(self):
         """GIT_CONFIG_GLOBAL が空・/dev/null・相対の道筋・~ で始まる値・在るファイルでない絶対の道筋の起動。git はこれらで ~/.gitconfig を
