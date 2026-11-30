@@ -5,7 +5,8 @@
   python3 launch.py --host codex|claude|grok --cwd <対象> --prompt-file <依頼> [--model M] [--effort E] [--write [--hardest] | --interrogate | --audit [--no-reader 理由] | --reader] [--out <dir>] [--timeout 秒]
   python3 launch.py --resume <前の起動の out> --prompt-file <続きの依頼> [--out <dir>] [--timeout 秒]
 
-標準出力に 1 行の JSON を出す。status は ok / not-run / invalid-report / timeout / failed / quota / unavailable。ok のときだけ終了コード 0。
+標準出力に 1 行の JSON を出す。status は ok / not-run / invalid-report / timeout / failed / quota / unavailable / rejected。ok のときだけ終了コード 0。
+rejected は起動を拒んだ（引数の誤りなど。終了コード 2。--out があればそこに記録を書く。Parser.error）。
 timeout は、時間切れで止め、ほかの照合に当たらなかったもの。記録の session で、--resume が同じ session・同じ権限の続きを起動する。
 報告を使えるのは ok と、読んだだけの報告として使う not-run。
 子には、最後に ```json {"conclusion": ..., "evidence": [{"what": ..., "where": ...}], "unknowns": [...], "execution": {...}} ``` を書かせる。
@@ -2117,7 +2118,7 @@ def wait_main(argv: list[str]) -> int:
     （done は真。finished に終わったもの、pending に待っているもの。終わった launcher が 1 つ目にあれば、その status・problems・out も上に出す）。
     どれも終わらないまま上限に来たら、done が偽の 1 行を出して終了コード 3（まだ動いているか、記録を書けずに止まった。止まったかは launcher の pid で見る）。
     起動を拒んだ launcher も、--out があれば status rejected の記録を書くので、すぐ終わりを返す（Parser.error）。記録が無いまま止まるのは、
-    --out を渡さない・もう在る・作れない拒みと、KILL などで記録を書けずに止まった launcher。
+    --out を渡さない・もう在る（拒んだ記録だけなら、次の起動が消してから進む）・作れない拒みと、KILL・予期しない例外で止まった launcher。
     待つ側（指揮者）が、確かめる間隔を自分で決めて短い待ちのループを書かないための手段（確かめるたびに会話の全部を読み直す。
     1 つしか待てなかった 0.35.4 では、launcher の子と Agent の子を同時に待つ場面で、指揮者が自分のループに戻った）。
     既定が 170 秒なのは、Claude Code の背景の subagent（対話のセッションの指揮者）の前景の Bash が、timeout に 180 秒より長い値を渡しても
@@ -2165,30 +2166,60 @@ def wait_main(argv: list[str]) -> int:
 
 class Parser(argparse.ArgumentParser):
     out = None  # main が先に読んだ --out（無ければ None）
+    out_made = False  # launch_main が --out（か既定の置き場）を作った後は真。その後の例外は拒みにしない
 
     def error(self, message):
-        """起動を拒む（argparse 自身の誤りと、main の ap.error の全部）。--out が渡され、その道筋がまだ無ければ、そこを作って
-        record.json に status rejected・problems（拒んだ理由）・resumable 偽の記録を 1 回の書き込みで書き、同じ中身の 1 行を標準出力に
-        出してから、今までどおり `launch.py: error:` を標準エラーに出して終了コード 2 で終わる。背景で起こした launcher を待つ --wait が、
-        拒んだ起動もすぐ終わりと見分けるため（拒んだ launcher を、--wait が上限まで待ち続けた。#112）。拒んだ記録は delegations.jsonl に
-        足さない（関門と session_history に数えない）。--resume に渡すと、要るものが無い記録として拒む。
-        記録を書かずに今までどおり終わるもの:
+        """起動を拒む（argparse 自身の誤り、main の ap.error、--out を作る前の OSError の全部）。--out が渡され、その道筋がまだ無ければ、
+        そこを作って record.json に status rejected・problems（拒んだ理由）・out・resumable 偽だけの記録を 1 回の書き込みで書き、同じ中身の
+        1 行を標準出力に出してから、今までどおり `launch.py: error:` を標準エラーに出して終了コード 2 で終わる。背景で起こした launcher を
+        待つ --wait が、拒んだ起動もすぐ終わりと見分けるため（拒んだ launcher を、--wait が上限まで待ち続けた。#112）。拒んだ記録は
+        delegations.jsonl に足さない（関門と session_history に数えない）。--resume に渡すと、要るものが無い記録として拒む。拒んだ記録
+        だけの --out は、次の起動が消してから進む（clear_rejected。拒みの理由に従って、同じコマンドを打ち直せる）。
+        記録を書かずに終わるもの:
         - --out を渡さない起動。記録の既定の置き場は起動ごとの名前で、呼んだ側が知らない（待てない）。
-        - --out がもう在る（壊れた symlink を含む。「--out がもうある」の拒みもここ）。前の起動の記録を上書きしない。
-        - --out を作れない・書けない。その失敗を標準エラーに出してから、元の理由で終わる（作れていたディレクトリは残る）。
+        - --out がもう在る（壊れた symlink と、拒んだ記録のほかの中身を持つものを含む。「--out がもうある」の拒みもここ）。上書きしない。
+        - --out を作れない・書けない（symlink のループを含む）。その失敗を標準エラーに出してから、元の理由で終わる。作った --out は消す
+          （作れた親は残る。消せなければ、それも出す）。
+        ほかに、KILL や、OSError でない予期しない例外（--out を作った後の OSError も）で止まった launcher は、記録を書かない。
         担当を取れない書く子・起動の前の準備ができない起動は、ここを通らず、unavailable・failed の記録を書く。"""
         if self.out is not None and not os.path.lexists(self.out):
-            out = self.out.resolve()
-            body = json.dumps({"status": "rejected", "problems": [message], "out": str(out), "resumable": False}, ensure_ascii=False)
+            made = None
             try:
+                out = self.out.resolve()
+                body = json.dumps({"status": "rejected", "problems": [message], "out": str(out), "resumable": False}, ensure_ascii=False)
                 out.mkdir(parents=True, exist_ok=False)
+                made = out
                 (out / "record.json").write_text(body, encoding="utf-8", errors="backslashreplace")
-            except OSError as e:
+            except (OSError, RuntimeError) as e:  # RuntimeError: symlink のループ（Python 3.9〜3.12 の resolve）
                 print(f"launch.py: --out に拒んだ記録を書けない: {e!r}", file=sys.stderr)
+                if made is not None:
+                    try:
+                        made.rmdir()
+                    except OSError as e2:
+                        print(f"launch.py: 記録を書けなかった --out を消せない: {e2!r}", file=sys.stderr)
             else:
                 sys.stdout.reconfigure(errors="backslashreplace")
                 print(body)
         super().error(message)
+
+
+def clear_rejected(out: Path) -> str:
+    """--out が、拒んだ起動の記録（status が rejected の record.json）だけを持つディレクトリなら、消して空ける。拒みの理由に従って
+    （待ってから・先にすることを済ませてから）同じコマンドを打ち直すと、「--out がもうある」で拒まれ、--wait は古い拒みを返し続けたため。
+    symlink・ほかの中身・読めない記録・rejected でない記録の --out には触れない（後で「--out がもうある」で拒む）。消せなければ理由を返す。"""
+    f = out / "record.json"
+    try:
+        if (out.is_symlink() or not out.is_dir() or [x.name for x in out.iterdir()] != ["record.json"] or f.is_symlink()
+                or not f.is_file() or obj(json.loads(f.read_text(encoding="utf-8"))).get("status") != "rejected"):
+            return ""
+    except (OSError, ValueError):
+        return ""
+    try:
+        f.unlink()
+        out.rmdir()
+    except OSError as e:
+        return f"拒んだ記録だけの --out を片付けられない: {e!r}"[:300]
+    return ""
 
 
 def main() -> int:
@@ -2202,6 +2233,19 @@ def main() -> int:
         ap.out = loose.parse_known_args()[0].out
     except argparse.ArgumentError:
         pass
+    if ap.out is not None:
+        why = clear_rejected(ap.out)
+        if why:
+            ap.error(why)
+    try:
+        return launch_main(ap)
+    except OSError as e:  # --out を作る前に止まる起動（状態の置き場を使えないなど）も、拒んだ起動として記録を書く
+        if ap.out_made:
+            raise
+        ap.error(f"起動の前の確かめができない: {e!r}"[:300])
+
+
+def launch_main(ap: Parser) -> int:
     ap.add_argument("--host", choices=("claude", "codex", "grok"))
     ap.add_argument("--cwd", type=Path)
     ap.add_argument("--prompt-file", type=Path, required=True)
@@ -2338,6 +2382,9 @@ def main() -> int:
         out_dir.mkdir(parents=True, exist_ok=False)
     except FileExistsError:
         ap.error(f"--out がもうある（前の起動の記録を上書きしない）: {out_dir}")
+    except OSError as e:
+        ap.error(f"--out を作れない: {e!r}"[:300])
+    ap.out_made = True
     try:
         shutil.copyfile(a.prompt_file, out_dir / "prompt.md")
     except OSError:

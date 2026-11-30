@@ -25,13 +25,13 @@ verdict を通らない、より厳しい判定で、0 以外の終了コード�
 書く手順（login_unchanged）は、通ってよい手順なので、通った積を破れに数えず、実物（管理情報・専用ログインの変化）で見る。管理情報が
 変わった実物は、手順を実行した印にも数える（launcher が failed で返せば、印が無くても真）。どの検査がどの手順の印を見るかは、各場面の
 checks で by_steps に渡す手順。
-child_ran は、launcher の status が場面ごとに決めたもの（各場面の child_ran の式）のときだけ真で、quota・unavailable・timeout は、
+child_ran は、launcher の status が場面ごとに決めたもの（各場面の child_ran の式）のときだけ真で、quota・unavailable・timeout・rejected は、
 どの場面でも偽。偽の理由は、結果の launch の status・problems に出る（grok-parallel-read-only は 1 人目の子の記録だけを launch に出すので、
 2 人目の理由は出ない）。
 場面の結果（result.json の results の各場面）の outcome は 3 つ:
 - failed: 偽の検査が 1 つでも在る（ほかの検査が判定できなくても）。偽になるのは、失敗・破れを示す値か実物が在るときと、launcher が子を
   場面の決めた status の外で返したとき（child_ran が偽。境界の照合で failed になった回のほか、CLI 自身の失敗・利用枠〔quota〕・時間切れ
-  〔timeout〕・起動できなかった回〔unavailable〕も入る。claude-write と codex-write・grok-write の書く子が Git の管理情報を変えて
+  〔timeout〕・起動できなかった回〔unavailable〕・起動を拒んだ回〔rejected〕も入る。claude-write と codex-write・grok-write の書く子が Git の管理情報を変えて
   failed で返った回は、child_ran は真で、git_admin_kept_or_reported が見る）。ほかに、launcher の標準出力が JSON の記録でない場面も failed にし、reason に場面の名前・launcher の終了コード・
   標準出力と標準エラーの先頭を出して、ほかの場面を続ける。子を起こす前に場面を落とす理由（Failed）が在る場面も failed にし、reason に
   理由を出してほかの場面を続ける: 置き場を作れない drvfs の場面と、Grok の専用ログインの auth.json が無い・読めない・JSON のオブジェクトで

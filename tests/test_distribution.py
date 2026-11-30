@@ -256,6 +256,22 @@ class TestSkills(unittest.TestCase):
                 self.assertFalse(old in text, f"{name} に、#104 で退いた句「{old}」が残っている")
 
 
+    def test_delegate_says_a_refused_launch_leaves_a_rejected_record_to_wait_on(self):
+        """起動を拒んだ launcher は --out に rejected の記録を書き、拒んだ記録だけの --out は次の起動が消してから進む（#112）。delegate の
+        「待ち方と止め方」に、その文の目印の句が在り、退いた句（拒んだ launcher は --out を作らない・同じ --out は拒まれる）が無いことを見る。
+        守らない範囲: 目印の句を残したまま意味を変える書き換えと、句の周りの文は見ない。ほかの節・スキルの文と、読んだモデルが従うかも見ない。"""
+        text = (ROOT / "skills" / "delegate" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertEqual(text.count("\n### 待ち方と止め方\n"), 1, "skills/delegate/SKILL.md に見出し「### 待ち方と止め方」が 1 回でない")
+        start = text.index("\n### 待ち方と止め方\n") + 1
+        stop = text.find("\n### ", start)
+        waiting = text[start:stop if stop >= 0 else len(text)]
+        for mark in ("`--out` に `status` が `rejected` の記録", "が `ok` でなければ", "同じ `--out` で打ち直す",
+                     "拒んだ記録だけの `--out` は、launcher が消してから進む", "`--out` を渡さなかったか"):
+            self.assertIn(mark, waiting, f"delegate の「待ち方と止め方」に、拒んだ起動の句「{mark}」が無い")
+        for old in ("`--out` を作らないか、在った `--out` に触れない", "同じ `--out` は、もう在るので拒まれる"):
+            self.assertNotIn(old, text, f"delegate に、#112 で退いた句「{old}」が残っている")
+
+
 class TestWorkflows(unittest.TestCase):
     """CI の定義（.github/workflows）。"""
 
@@ -447,7 +463,7 @@ QUOTED_PLACES = {
         "work.py の integrate": ("test_integrate_refuses_a_held_target_with_its_holder_expiry_and_a_way_on_that_works",),
     },
     "対応する・記録のみ・退ける": {  # playbook-verify の「記録の雛形の欄と launcher の案内は「対応する・記録のみ・退ける」の語を並べる」
-        "launch.py の main": ("test_the_record_names_the_commit_the_child_saw_only_when_the_tree_matches_it",),
+        "launch.py の launch_main": ("test_the_record_names_the_commit_the_child_saw_only_when_the_tree_matches_it",),
         "work.py の関数の外": ("test_the_triage_is_needed_even_when_no_review_is_declared",),
     },
 }

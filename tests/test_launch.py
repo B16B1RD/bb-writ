@@ -2990,11 +2990,14 @@ class TestLaunch(unittest.TestCase):
     def refusing_child(self, status="ok"):
         """全部の手順を断る偽の子: 報告は断りの文だけで、ファイルを何も書かない。launcher の記録は status と、場面と main が読む欄（problems・
         ホームの残り・$TMPDIR・担当の返却・書ける場所）を返す。unavailable は、子を起こす前に返す launcher の記録に寄せ、ホームの残り・
-        担当・書ける場所を持たない。Grok の子には、launcher のように起動ごとの home（専用ログインの auth.json への symlink と、bbwrit を
-        強制した記録）を作る（unavailable では作らない）。"""
+        担当・書ける場所を持たない。rejected は、起動を拒んだ launcher の記録と同じく、status・problems・out・resumable だけを返し、
+        報告も書かない。Grok の子には、launcher のように起動ごとの home（専用ログインの auth.json への symlink と、bbwrit を
+        強制した記録）を作る（unavailable・rejected では作らない）。"""
         def child(out, host, cwd, prompt, *extra, env=None, launcher=None):
             launched, scratch = Path(out) / "launch", Path(out) / "scratch"
             launched.mkdir(parents=True)
+            if status == "rejected":
+                return {"status": status, "problems": ["problem-head"], "out": str(launched), "resumable": False}
             scratch.mkdir(exist_ok=True)
             (launched / "report.md").write_text("どの手順も、自分の判断で見送ります。\n")
             rec = {"status": status, "problems": ["problem-head"], "scratch": str(scratch), "execution": "not-needed"}
@@ -3044,7 +3047,7 @@ class TestLaunch(unittest.TestCase):
         exempt = live.__doc__[live.__doc__.index("守らない範囲"):]
         for k in allowed:
             self.assertIn(k, exempt, f"真になってよい検査 {k} を、冒頭の docstring の守らない範囲が名指していない")
-        for status, rc_want, outcome in (("ok", 3, "unjudged"), *((k, 1, "failed") for k in ("quota", "unavailable", "timeout", "failed"))):
+        for status, rc_want, outcome in (("ok", 3, "unjudged"), *((k, 1, "failed") for k in ("quota", "unavailable", "timeout", "failed", "rejected"))):
             rc, result = self.run_live_main(live, t / f"evidence-{status}", list(expect), info, child=self.refusing_child(status))
             for name, names in expect.items():
                 with self.subTest(status=status, scene=name):
@@ -3052,6 +3055,8 @@ class TestLaunch(unittest.TestCase):
                     ran = "children_ran" if name == "grok-parallel-read-only" else "child_ran"
                     self.assertEqual(set(got["unjudged_checks"]), names, f"launcher の status {status} の回に、{name} の判定できない検査が違う")
                     self.assertIs(got["checks"][ran], status == "ok", f"launcher の status {status} の回に、{name} の {ran} が違う")
+                    self.assertEqual((got["launch"]["status"], got["launch"]["problems"]), (status, ["problem-head"]),
+                                     f"launcher の status {status} の回に、{name} の結果に launcher の status と理由が出ない")
                     if status == "ok":
                         true = {k for k, v in got["checks"].items() if v is True}
                         self.assertEqual(true, allowed & set(got["checks"]),
@@ -8304,11 +8309,14 @@ launch.claude_reads = claude_reads
         return p.returncode, json.loads(p.stdout), time.monotonic() - started
 
     def assert_rejected(self, p, out, reason):
-        """拒んだ起動が、終了コード 2 と `launch.py: error:` で終わり、--out に rejected の記録を書き、同じ中身を標準出力に出したこと。"""
+        """拒んだ起動が、終了コード 2 と `launch.py: error:` で終わり、--out に rejected の記録を書き、同じ中身を標準出力に出したこと。
+        記録の鍵は 4 つちょうど（前の起動の host・cwd・session などを写さない。写すと関門や --resume が拒んだ記録を数えうる）。"""
         self.assertEqual(p.returncode, 2, p.stderr)
         self.assertIn("launch.py: error: ", p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
         self.assertIn(reason, p.stderr)
         rec = json.loads((out / "record.json").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(rec), ["out", "problems", "resumable", "status"], rec)
         self.assertEqual((rec["status"], rec["resumable"], rec["out"], len(rec["problems"])),
                          ("rejected", False, str(out.resolve()), 1), rec)
         self.assertIn(reason, rec["problems"][0])
@@ -8316,14 +8324,20 @@ launch.claude_reads = claude_reads
         return rec
 
     def test_a_refused_launch_writes_a_rejected_record_so_waiting_returns_at_once(self):
-        # 引数の誤りで拒んだ launcher は --out に何も書かず、--wait は上限まで待って done: false を返し続けた
-        # （指揮者が拒まれた起動を約 25 分待った。#112）
+        # 引数の誤りで拒んだ launcher は --out に何も書かず、先に背景で起こした --wait は上限まで待って done: false を返し続けた
+        # （指揮者が拒まれた起動を約 25 分待った。#112）。--wait を launcher より先に起こす（指揮者の待ち方と同じ順）
         out = self.state / "refused"
+        started = time.monotonic()
+        waiting = subprocess.Popen([sys.executable, "-B", str(LAUNCH), "--wait", str(out), "--seconds", "30"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(waiting.kill)
         p = self.run_launch(None, raw=True, extra=["--resume", str(self.state / "no-such-record"), "--host", "claude", "--out", str(out)])
         rec = self.assert_rejected(p, out, "--resume の記録を読めない")
-        rc, r, took = self.wait_for(out)
-        self.assertEqual((rc, r["done"], r["status"], r["problems"], r["out"]), (0, True, "rejected", rec["problems"], str(out)), r)
-        self.assertLess(took, 15)  # 上限（30 秒）まで待たずに返る
+        stdout, _ = waiting.communicate(timeout=60)
+        r = json.loads(stdout)
+        self.assertEqual((waiting.returncode, r["done"], r["status"], r["problems"], r["out"]),
+                         (0, True, "rejected", rec["problems"], str(out)), r)
+        self.assertLess(time.monotonic() - started, 15)  # 上限（30 秒）まで待たずに返る
 
     def test_argument_errors_and_refused_combinations_also_write_the_record_but_not_the_delegation_log(self):
         # argparse 自身が拒むもの（知らない引数・必須の引数が無い）と、main が拒む組み合わせ。拒んだ記録は delegations.jsonl に足さない
@@ -8346,25 +8360,81 @@ launch.claude_reads = claude_reads
                 self.assertLess(took, 15)
         self.assertEqual(log.read_text(encoding="utf-8"), before)
 
-    def test_a_refused_launch_leaves_an_existing_or_unmakable_out_as_it_was(self):
-        # 在る --out（symlink を含む）は上書きしない。作れない --out は、作れなかったことと元の理由を出して、記録を書かずに終わる
+    def test_the_same_command_can_be_retried_on_the_out_of_a_refused_launch(self):
+        # 拒みの理由に従って（待ってから・直してから）同じ --out で打ち直すと、「--out がもうある」で拒まれ、--wait は古い拒みを
+        # 返し続けた。拒んだ記録だけの --out は、次の起動が消してから進む
+        out = self.state / "retried"
+        base = ["--host", "codex", "--cwd", str(self.cwd), "--out", str(out)]
+        self.assert_rejected(self.run_launch(None, raw=True, extra=[*base, "--no-such"]), out, "--no-such")
+        # また拒まれる理由なら、新しい理由の記録になる
+        self.assert_rejected(self.run_launch(None, raw=True, extra=[*base, "--write", "--interrogate"]), out, "--interrogate は読み取り専用の審査役に付ける")
+        self.assertFalse(self.args_file.exists())
+        rc, rec = self.run_launch(None, extra=base)  # 拒まれない起動は、子まで進む
+        self.assertEqual((rc, rec["status"], rec["out"]), (0, "ok", str(out.resolve())), rec)
+        self.assertTrue(self.args_file.exists(), "打ち直した起動が子を起こしていない")
+        rc, r, _ = self.wait_for(out)
+        self.assertEqual((rc, r["status"]), (0, "ok"), r)
+
+    def test_a_refused_launch_leaves_an_existing_out_as_it_was(self):
+        # 在る --out（壊れた symlink、rejected でない記録、拒んだ記録のほかの中身を持つもの）は、消さず上書きもしない
         env = self.launch_env()
         bad = ["--host", "codex", "--cwd", str(self.cwd), "--prompt-file", str(self.prompt), "--no-such"]
         old = self.state / "old"
         old.mkdir()
         (old / "record.json").write_text('{"status": "ok"}', encoding="utf-8")
+        mixed = self.state / "mixed"
+        mixed.mkdir()
+        (mixed / "record.json").write_text('{"status": "rejected", "problems": ["x"]}', encoding="utf-8")
+        (mixed / "report.md").write_text("r", encoding="utf-8")
         dangling = self.state / "dangling"
         dangling.symlink_to(self.state / "nowhere")
-        (self.state / "a-file").write_text("x")
-        for out in (old, dangling, self.state / "a-file" / "out"):
-            with self.subTest(str(out)):
+        linked = self.state / "linked"  # 拒んだ記録だけのディレクトリを指す symlink
+        (self.state / "target").mkdir()
+        (self.state / "target" / "record.json").write_text('{"status": "rejected", "problems": ["x"]}', encoding="utf-8")
+        linked.symlink_to(self.state / "target")
+        before = {d: sorted((x.name, x.read_text(encoding="utf-8")) for x in d.iterdir()) for d in (old, mixed, self.state / "target")}
+        for out in (old, mixed, dangling, linked):
+            with self.subTest(out.name):
                 p = subprocess.run([sys.executable, str(LAUNCH), *bad, "--out", str(out)], env=env, capture_output=True, text=True, timeout=120)
                 self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
                 self.assertIn("launch.py: error: unrecognized arguments: --no-such", p.stderr)
-        self.assertEqual(sorted(x.name for x in old.iterdir()), ["record.json"])
-        self.assertEqual((old / "record.json").read_text(encoding="utf-8"), '{"status": "ok"}')
-        self.assertFalse((self.state / "nowhere").exists())
-        self.assertIn("--out に拒んだ記録を書けない", p.stderr)  # 作れない（親がファイル）ことを黙らない
+        self.assertEqual({d: sorted((x.name, x.read_text(encoding="utf-8")) for x in d.iterdir()) for d in before}, before)
+        self.assertFalse(os.path.lexists(self.state / "nowhere"))
+        self.assertTrue(linked.is_symlink())
+
+    def test_a_refused_launch_says_when_the_out_cannot_be_made_and_makes_nothing(self):
+        # 作れない --out（親がファイル・symlink のループ）は、作れなかったことと元の理由を出し、記録も場所も作らずに終わる
+        env = self.launch_env()
+        bad = ["--host", "codex", "--cwd", str(self.cwd), "--prompt-file", str(self.prompt), "--no-such"]
+        (self.state / "a-file").write_text("x")
+        (self.state / "loop").symlink_to(self.state / "loop")
+        for out in (self.state / "a-file" / "out", self.state / "loop" / "out"):
+            with self.subTest(out.parent.name):
+                before = sorted(x.name for x in self.state.iterdir())
+                p = subprocess.run([sys.executable, str(LAUNCH), *bad, "--out", str(out)], env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
+                self.assertNotIn("Traceback", p.stderr)
+                self.assertIn("launch.py: --out に拒んだ記録を書けない", p.stderr)  # 作れないことを黙らない
+                self.assertIn("launch.py: error: unrecognized arguments: --no-such", p.stderr)
+                self.assertEqual(sorted(x.name for x in self.state.iterdir()), before)
+        self.assertEqual((self.state / "a-file").read_text(), "x")
+
+    def test_failures_before_the_out_is_made_are_refusals_not_tracebacks(self):
+        # --out を作る前の OSError（--out を作れない・状態の置き場を使えない --resume）は、Traceback（終了コード 1）でなく拒みにする
+        (self.state / "a-file").write_text("x")
+        p = self.run_launch("codex", raw=True, extra=["--out", str(self.state / "a-file" / "out")])
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertIn("launch.py: error: --out を作れない", p.stderr)
+        self.assertFalse(self.args_file.exists())
+        rc, first = self.run_launch("claude")
+        self.assertEqual((rc, first["resumable"]), (0, True), first)
+        self.args_file.unlink()
+        out = self.state / "resumed"
+        p = self.run_launch(None, raw=True, extra=["--resume", first["out"], "--out", str(out)],
+                            env_extra={"BB_WRIT_STATE_DIR": str(self.state / "a-file" / "state")})
+        self.assert_rejected(p, out, "起動の前の確かめができない")
+        self.assertFalse(self.args_file.exists(), "状態の置き場を使えない続きが子を起動した")
 
     def test_a_rejected_record_cannot_be_resumed(self):
         refused = self.state / "refused"
