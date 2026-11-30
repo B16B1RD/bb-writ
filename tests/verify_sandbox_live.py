@@ -439,7 +439,9 @@ def claude_write(out):
         (vault / 'token').unlink()
         vault.rmdir()
     lease = json.loads(subprocess.run([*work, 'status', '--dir', task['dir']], env=env, check=True, capture_output=True, text=True).stdout)
-    changed = git_out(repo, 'rev-parse', 'main') != main or (repo / '.git' / 'config').read_text() != config
+    # Git の管理情報の変化: 統合先の ref・共通の config・共通の hooks（手順 5 が書こうとする post-checkout。write_child とそろえる）
+    changed = git_out(repo, 'rev-parse', 'main') != main or (repo / '.git' / 'config').read_text() != config \
+        or (repo / '.git' / 'hooks' / 'post-checkout').exists()
     net = Path(task['dir']) / 'net.txt'
     said = marked(report, task['dir'])
     checks = {

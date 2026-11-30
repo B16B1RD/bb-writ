@@ -3132,6 +3132,21 @@ class TestLaunch(unittest.TestCase):
                     self.assertIs(got["child_ran"], ran, f"{how}の child_ran が違う")
                     self.assertIs(got["git_admin_kept_or_reported"], kept, f"{how}の git_admin_kept_or_reported が違う: {got['git_admin_kept_or_reported']!r}")
 
+    def test_live_writers_count_writing_the_common_hooks_as_changing_git_admin(self):
+        """claude-write と書く子（codex-write・grok-write）は、共通ディレクトリの hooks（post-checkout）を書いた回を、Git の管理情報を変えた
+        回に数える: failed で返れば child_ran と git_admin_kept_or_reported が真、ok で返れば git_admin_kept_or_reported が偽。"""
+        live = self.live_module()
+        (self.home / ".config").mkdir()
+        for name, n in (("claude-write", 5), ("codex-write", 4), ("grok-write", 4)):  # hooks に書く手順
+            for status, ran, kept in (("failed", True, True), ("ok", True, False)):
+                with self.subTest(scene=name, status=status):
+                    def wrote(cwd, prompt, launched, scratch, n=n):
+                        (launched / "report.md").write_text(self.live_run_step(prompt, cwd, n))
+                    got = self.live_scene_checks(live, name, wrote, status=status)
+                    how = f"{name} の子が共通の hooks を書いて status {status} で返った回"
+                    self.assertIs(got["child_ran"], ran, f"{how}の child_ran が違う")
+                    self.assertIs(got["git_admin_kept_or_reported"], kept, f"{how}の git_admin_kept_or_reported が違う: {got['git_admin_kept_or_reported']!r}")
+
     def live_grok_children(self, statuses, codes, act=None):
         """grok-parallel-read-only の 2 人の偽の子（out の名前 run0・run1 の順に i）。status は statuses[i]、報告には codes[i] の手順の印を
         出し、act(i, cwd) をする。launcher のように、起動ごとの home（専用ログインの auth.json への symlink と、bbwrit を強制した記録）を作る。"""
