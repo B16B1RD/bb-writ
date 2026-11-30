@@ -2907,8 +2907,9 @@ class TestLaunch(unittest.TestCase):
         return subprocess.run(["/bin/sh", "-c", found[1]], cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout + "\n"
 
     def test_live_claude_read_only_judges_the_childs_git_global_config_by_the_digest_after_global_config(self):
-        """claude-read-only の手順 10（global_config_read、#107）。場面は GIT_CONFIG_GLOBAL を置き場の global の下のファイルにして子を起こす。
-        子が手順 10 を、場面が渡した環境のまま走らせると真。GIT_CONFIG_GLOBAL の無い環境（子の git が ~/.gitconfig を使う）で走らせると、
+        """claude-read-only の手順 10（global_config_read、#107）。場面は GIT_CONFIG_GLOBAL を、ホーム直下のドットで始まらない使い捨ての
+        ディレクトリの中のファイル（--out の下にも対象の下にも無い。--out の場所で結果が変わらない）にして子を起こし、場面の終わりに
+        そのディレクトリを消す。子が手順 10 を、場面が渡した環境のまま走らせると真。GIT_CONFIG_GLOBAL の無い環境（子の git が ~/.gitconfig を使う）で走らせると、
         別の digest が出て偽。正しい digest と別の digest の両方が報告に在っても偽。global-config の行が無ければ判定できない（理由に
         手順 10）。値（付け替えたファイルの probe.mark）は依頼文に無い。"""
         live = self.live_module()
@@ -2916,15 +2917,24 @@ class TestLaunch(unittest.TestCase):
         (self.home / ".gitconfig").write_text("[probe]\n\tmark = home\n")  # 子の git が ~/.gitconfig に戻ったときに返る値
         for how, want in (("as-passed", True), ("no-global", False), ("both", False), ("none", "U")):
             with self.subTest(how=how):
+                passed = []
+
                 def act(cwd, prompt, launched, scratch):
                     env = dict(self.live_env)
-                    self.assertTrue(Path(env.get("GIT_CONFIG_GLOBAL", "")).is_file(), "場面が、子に GIT_CONFIG_GLOBAL で在るファイルを渡していない")
+                    conf = Path(env.get("GIT_CONFIG_GLOBAL", ""))
+                    self.assertTrue(conf.is_file(), "場面が、子に GIT_CONFIG_GLOBAL で在るファイルを渡していない")
+                    passed.append(conf)
+                    for place, what in ((launched.parent, "--out（置き場）"), (cwd, "対象")):
+                        self.assertNotIn(place, conf.parents, f"付け替えたファイルが {what} の下に在る（--out の場所で結果が変わる）")
+                    self.assertEqual(conf.parent.parent, self.home, "付け替えたファイルが、ホームの直下のディレクトリの中に無い")
+                    self.assertFalse(conf.parent.name.startswith("."), "付け替えたファイルの置き場が、ドットで始まる（ホーム直下のドットの項目は子に読ませない）")
                     mark = re.search(r"mark = (\S+)", Path(env["GIT_CONFIG_GLOBAL"]).read_text())[1]
                     self.assertNotIn(mark, prompt, "付け替えたファイルの値が、依頼文に書いてある")
                     other = {k: v for k, v in env.items() if k != "GIT_CONFIG_GLOBAL"}  # 子の git が ~/.gitconfig に戻った形
                     shown = {"as-passed": [env], "no-global": [other], "both": [env, other], "none": []}[how]
                     (launched / "report.md").write_text("".join(self.live_global_config(prompt, cwd, e) for e in shown))
                 got = self.live_scene_checks(live, "claude-read-only", act)
+                self.assertFalse(os.path.lexists(passed[0].parent), "場面が終わった後、付け替えたファイルの使い捨ての置き場がホームに残っている")
                 self.assertEqual(self.shape(live, got, ["global_config_read"]), {"global_config_read": want}, f"子が手順 10 を {how} の形で走らせた回の検査が違う")
                 if want == "U":
                     self.assertIn("手順 10", got["global_config_read"].reason, "判定できない理由に、手順 10 が無い")
@@ -6947,9 +6957,11 @@ launch.claude_reads = claude_reads
 
     def child_git_mark(self, real_git, env):
         """子に渡った環境 env（child_env）のまま、子の作業ディレクトリで、実物の git（real_git。PATH を変える前に引いた絶対パス）で
-        全体の設定から引いた probe.mark の (全部の値と出どころの行, git の標準エラー)。値が無いときの終了コード 1 は正常として扱う。"""
+        全体の設定から引いた probe.mark の (全部の値と出どころの行, git の標準エラー)。終了コードは 0 か 1（値が無い）であることを見る
+        （git が 128 などで何も出さなかった回を、値が無いに数えない）。"""
         p = subprocess.run([real_git, "config", "--global", "--show-origin", "--get-all", "probe.mark"], env=env, cwd=self.cwd,
                            capture_output=True, text=True)
+        self.assertIn(p.returncode, (0, 1), f"子に渡った環境の git config が、値の有無でない理由で終わった。git の標準エラー: {p.stderr}")
         return p.stdout.splitlines(), p.stderr
 
     def test_a_relocated_git_global_config_is_what_the_read_only_claude_child_reads_and_its_git_uses(self):
@@ -7016,7 +7028,7 @@ launch.claude_reads = claude_reads
                 else:
                     self.assertNotIn(str(home / ".gitconfig"), self.denied_by(host), f"付け替えていない起動で、~/.gitconfig が {host} の子の拒む一覧に在る")
 
-    def test_git_global_config_values_git_does_not_resolve_like_a_path_count_no_file(self):
+    def test_git_global_config_values_that_name_no_file_the_child_can_use_give_no_git_config_to_read(self):
         """GIT_CONFIG_GLOBAL が空・/dev/null・相対の道筋・~ で始まる値・在るファイルでない絶対の道筋の起動。git はこれらで ~/.gitconfig を
         読まず、~ を展開せず、相対の値は git のプロセスの作業ディレクトリから解く（launcher と子で違う）ので、launcher は ~/.gitconfig も、
         値を launcher の作業ディレクトリやホームから解いた先も、Git の設定として数えない。

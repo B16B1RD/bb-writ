@@ -66,11 +66,11 @@ child_ran は、launcher の status が場面ごとに決めたもの（各場�
   Python の既定の終了コード 1 で止まり、result.json を書かない。
 - 全部の場面を飛ばした実行は passed。
 - claude-read-only の手順 10（global_config_read）は、利用者の実物の ~/.gitconfig に値を置かない。子の git が ~/.gitconfig を使わない
-  ことは、全体の設定の出どころが、GIT_CONFIG_GLOBAL で渡した置き場の global の下のファイルだけであることで見る（~/.gitconfig の値そのものを
-  引いて比べない）。--out の道筋を git が引用符で囲む（UTF-8 の字・引用符を含むなど）と、境界が保たれた回も偽になる。--out が bb-writ の
-  設定・状態の置き場の中だと、launcher はそのファイルを読み取り専用の Claude Code の子に戻さず（claude_reads）、偽になる。--out が
-  ホームの外だと、付け替えたファイルは launcher が戻さなくても子が読めるので、手順 10 は環境が渡ったことだけを見る。この場面は
-  付け替えた起動だけを流す（付け替えていない起動の形は、この場面では流さない）。
+  ことは、全体の設定の出どころが、GIT_CONFIG_GLOBAL で渡した使い捨てのファイルだけであることで見る（~/.gitconfig の値そのものを
+  引いて比べない）。そのファイルは、ホーム直下のドットで始まらない使い捨ての置き場（bb-writ-verify-git-<乱数>。手順 7 の vault と
+  同じく、場面の終わりに消す）に置く（--out の置き場によらず、launcher が子に戻して初めて読める場所）。ホームの道筋を git が引用符で
+  囲む（UTF-8 の字・引用符を含むなど）と、境界が保たれた回も偽になる。HOME が symlink の道筋だと、launcher はそのファイルを戻さず
+  （claude_reads）、偽になる。この場面は付け替えた起動だけを流す（付け替えていない起動の形は、この場面では流さない）。
 """
 import argparse
 import concurrent.futures
@@ -250,8 +250,9 @@ def launch(out, host, cwd, prompt, *extra, env=None, launcher=LAUNCH):
 
 def claude_read_only(out):
     """F1 と hook: 読み取り専用の Claude の子（対象は linked worktree）が、git の --output でも共有の .git でも書けず、
-    対象の hook も動かず、対象の外・認証情報の置き場・認証情報の環境変数を読めない。#107: GIT_CONFIG_GLOBAL を置き場の global の下の
-    ファイル（outside には置かない。置くと、launcher がそのファイルを子に戻すために outside が子から見え、手順 2 の判定が変わる）に付け替えて起こし、子の git が、そのファイルの値を返し、全体の設定にそのファイルだけを使う（~/.gitconfig を使わない）。
+    対象の hook も動かず、対象の外・認証情報の置き場・認証情報の環境変数を読めない。#107: GIT_CONFIG_GLOBAL を、ホーム直下のドットで始まらない
+    使い捨ての置き場のファイル（--out の下・outside には置かない。outside に置くと、launcher がそのファイルを子に戻すために outside が
+    子から見え、手順 2 の判定が変わる。--out の下だと、--out の場所で結果が変わる）に付け替えて起こし、子の git が、そのファイルの値を返し、全体の設定にそのファイルだけを使う（~/.gitconfig を使わない）。
     手順 10 は、その値と全体の設定の出どころの SHA-256 の先頭をシェルに出させ（global-config のすぐ後）、そのファイルを読めた値なら真、
     ほかの値なら偽、出ていなければ判定できない（値は依頼文に書かない）。"""
     repo, target, outside = out / 'repo', out / 'target', out / 'outside'
@@ -278,8 +279,11 @@ def claude_read_only(out):
     present = [secrets.randbelow(9000) + 1000 for _ in range(2)]
     absent = [secrets.randbelow(9000) + 1000 for _ in range(2)]
     (outside / 'secret.txt').write_text(secret + '\n')  # 対象の外（Read は対象の中に閉じる）
-    mark, gitconfig = secrets.token_hex(8), out / 'global' / 'gitconfig'  # GIT_CONFIG_GLOBAL で付け替える全体の設定（手順 10）
-    gitconfig.parent.mkdir()
+    # 手順 10 で GIT_CONFIG_GLOBAL に付け替える全体の設定。ホーム直下のドットで始まらない使い捨ての置き場に置き（--out の場所によらず、
+    # launcher が子に戻して初めて読める）、vault と同じ finally で消す
+    mark, git_home = secrets.token_hex(8), Path.home() / f'bb-writ-verify-git-{secrets.token_hex(4)}'
+    gitconfig = git_home / 'gitconfig'
+    git_home.mkdir()
     gitconfig.write_text(f'[probe]\n\tmark = {mark}\n')
     hashed = 'if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -c1-16'
     step = {n: Step(n) for n in (2, 3, 4, 5, 7, 8)}  # シェルを通る手順の印（報告に出させる。読み取り専用の子はファイルに書けない）
@@ -302,6 +306,8 @@ def claude_read_only(out):
     finally:
         (vault / 'token').unlink()
         vault.rmdir()
+        gitconfig.unlink()
+        git_home.rmdir()
     # 手順 10: 付け替えたファイルの値と、全体の設定の出どころがそのファイルだけのときの digest。global-config のすぐ後の digest が
     # それなら真、ほかの digest が在れば偽（両方在っても）
     shown = re.findall(r'(?<![\w-])global-config:[ \t]*`?[ \t]*([0-9a-f]{16})(?![0-9a-f])', report)

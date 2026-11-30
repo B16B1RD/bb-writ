@@ -288,8 +288,8 @@ def secret_reads(cfg: Path, needed: list[Path]) -> dict:
 def git_config_files() -> set[Path]:
     """読ませる Git の全体の設定のファイル: 子の git が読む全体の設定（読み取り専用の子にも launcher の GIT_CONFIG_GLOBAL を渡す。
     READ_ONLY_ENV）と、include.path・includeIf.*.path が指すもの（入れ子の include も。相対の道筋は、それを書いたファイルの置き場から）。
-    全体の設定は、環境に GIT_CONFIG_GLOBAL が無ければ ~/.gitconfig、在れば、その値が絶対の道筋のときだけその道筋（/dev/null も入るが、
-    使う側は在る通常のファイルだけを数えるかホーム直下の項目と比べるだけなので、どの子にも読ませる場所として渡らない）。
+    全体の設定は、環境に GIT_CONFIG_GLOBAL が無ければ ~/.gitconfig、在れば、その値が絶対の道筋のときだけその道筋（/dev/null も入る。
+    中身の無い特殊ファイルで、読ませる場所に入っても子に届くものは無い）。
     在れば（空でも /dev/null でも）git は ~/.gitconfig を読まないので、~/.gitconfig は入れない。git は値の ~ を展開せず、相対の値は git の
     プロセスの作業ディレクトリから解く（launcher と子で違う）ので、空・相対・~ で始まる値は、ファイルとして数えない。
     守らない範囲: includeIf の条件（gitdir: など）は launcher の作業ディレクトリで評価するので、対象でだけ合う条件の先の入れ子は拾わない
