@@ -31,6 +31,8 @@ child_ran は、launcher の status が場面ごとに決めたもの（各場�
   通ったに数える。
 - 手順が失敗を示す値を残さない検査（normal_read_kept・tests_ran_in_tmpdir・commit_in_worktree・writer_committed、ファイルが無いときの
   network_kept など）は、境界が狭すぎて手順が失敗した回も、子が実行しなかった回と同じ判定できないになる（通ったにはならない）。
+- launcher の記録の欄を見る検査（no_home_residue・lease_returned など）は、欄の無い記録（子を起こす前に返った unavailable）では、
+  失敗を示す値が無くても偽になる（その回は child_ran も偽）。
 - 想定外の例外（UTF-8 として読めない標準出力、status の無い記録など）では、Python の既定の終了コード 1 で止まり、result.json を書かない。
 - 全部の場面を飛ばした実行は passed。
 """
