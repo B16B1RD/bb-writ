@@ -5476,13 +5476,6 @@ launch.claude_reads = claude_reads
         argv = json.loads(self.args_file.read_text())
         return json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]
 
-    def skip_if_tmp_under_launcher(self):
-        """一時の置き場が launcher の置き場（リポジトリ）の下に在ると、対象が launcher の置き場の中になり、読み取り専用の子でも
-        launcher の置き場のマウントを拒まないので、それを拒むことを見るテストの前提が崩れる。そのときは理由を出して飛ばす。"""
-        if ROOT in Path(self.tmp.name).resolve().parents:
-            self.skipTest(f"一時の置き場 {self.tmp.name} が launcher の置き場 {ROOT} の下に在り、対象が launcher の置き場の中になるので、"
-                          "このテストの前提（一時の置き場が launcher の置き場の外）が崩れる")
-
     def drvfs_target(self, write: bool, base: Path, name: str) -> Path:
         """base の下の対象。書く子は linked worktree（共通ディレクトリも base の下）、読み取り専用の子はふつうのディレクトリ。"""
         if write:
@@ -5520,6 +5513,7 @@ launch.claude_reads = claude_reads
         self.assertEqual(launch.drvfs_mounts(twice), [Path("/mnt/c"), Path("/Docker/host")])
 
     def test_drvfs_denies_spares_the_mounts_holding_what_the_child_needs(self):
+        """既定（reopen=False。読み取り専用の Codex・Grok の子の形）で、読ませる場所を含むマウントを返さない。"""
         from unittest import mock
         launch = load_launch()
         t = Path(self.tmp.name).resolve()
@@ -5749,9 +5743,7 @@ launch.claude_reads = claude_reads
                 self.assertIn(str(b), fs["denyRead"], "子に渡す場所を含まないマウント B が拒む一覧に無い")
 
     def test_the_skills_inside_a_drvfs_mount_are_reopened_only_for_the_auditor(self):
-        """監査役（--audit）は bb-writ のスキル（launcher 自身の置き場の skills）を読むので、それを含むマウントを拒んで skills を戻す。
-        前提は一時の置き場が launcher の置き場の外（skip_if_tmp_under_launcher）。"""
-        self.skip_if_tmp_under_launcher()
+        """監査役（--audit）は bb-writ のスキル（launcher 自身の置き場の skills）を読むので、それを含むマウントを拒んで skills を戻す。"""
         info = self.mountinfo(ROOT)
         target = self.drvfs_target(False, Path(self.tmp.name).resolve() / "work", "t")
         for audit in (True, False):
@@ -5801,6 +5793,62 @@ launch.claude_reads = claude_reads
         self.assertIn(str(b / "git"), fs["allowRead"], "マウントの中の ~/.config/git の行き先が allowRead に無い")
         self.assertFalse(claude_readable(b / "other", fs), "マウントの中の、~/.config/git の行き先の外を読める")
         self.assertIn(str(a), fs["denyRead"], "子に渡す場所を含まないマウント A が拒む一覧に無い")
+
+    def test_the_claude_writer_does_not_reopen_a_missing_target_of_its_git_config_dir(self):
+        """~/.config/git が、マウント B の中の無い場所を指す symlink。B は拒み、無い行き先は allowRead に入れない（在るものだけを渡す）。"""
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        b = t / "win-b"
+        for d in (b, home / ".config"):
+            d.mkdir(parents=True)
+        (home / ".config" / "git").symlink_to(b / "gone")
+        _, wt = self.worktree("gitgone")
+        rc, rec = self.run_launch("claude", extra=["--write"], cwd=wt, env_extra={"BB_WRIT_MOUNTINFO": str(self.mountinfo(b))})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        fs = self.claude_fs()
+        self.assertIn(str(b), fs["denyRead"], "マウント B が拒む一覧に無い")
+        self.assertNotIn(str(b / "gone"), fs["allowRead"], "無い行き先が allowRead に在る")
+
+    def test_the_auditor_reopens_the_real_path_of_an_out_spelled_through_a_symlink(self):
+        """監査役が読む前の子の out の記録が、後でマウント A の中への symlink になった道筋の綴り。A を拒み、out の実の道筋を戻す
+        （綴りのままでは、拒んだマウントの中を戻せない）。"""
+        t = Path(self.tmp.name).resolve()
+        a = t / "win-a"
+        a.mkdir()
+        target = self.drvfs_target(False, t / "work", "t")
+        out = t / "outs" / "out-earlier"
+        rc, rec = self.run_launch("claude", cwd=target, extra=["--out", str(out)])  # 前の子（記録の out は、この綴り）
+        self.assertEqual((rc, rec["out"]), (0, str(out)), rec)
+        shutil.move(str(t / "outs"), str(a / "outs"))
+        (t / "outs").symlink_to(a / "outs", target_is_directory=True)
+        rc, rec = self.run_launch("claude", cwd=target, extra=["--audit"], env_extra={"BB_WRIT_MOUNTINFO": str(self.mountinfo(a))})
+        self.assertEqual(rc, 0, rec)
+        fs = self.claude_fs()
+        self.assertIn(str(a), fs["denyRead"], "out の実の道筋を含むマウント A が拒む一覧に無い")
+        self.assertIn(str(a / "outs" / "out-earlier"), fs["allowRead"], "マウントの中の out の実の道筋が allowRead に無い")
+        self.assertTrue(claude_readable(a / "outs" / "out-earlier" / "report.md", fs), "マウントの中の前の子の out を読めない")
+
+    def test_a_deny_on_the_very_place_reopened_from_a_drvfs_mount_is_kept(self):
+        """~/.aws が、マウントの中の、戻す Git の共通ディレクトリそのものを指す（同じ道筋が許可と拒否に並ぶ形）。マウントが無いときと
+        同じく、その拒否を残す（マウントに畳まない）。"""
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        for i, extra in enumerate(((), ("--write",))):
+            with self.subTest(extra=extra):
+                a = t / f"win-a{i}"
+                target = self.linked(a / "repo", t / f"out{i}" / "wt")
+                common = a / "repo" / ".git"
+                if os.path.lexists(home / ".aws"):
+                    (home / ".aws").unlink()
+                (home / ".aws").symlink_to(common, target_is_directory=True)
+                runs = {}
+                for which, info in (("none", os.devnull), ("drvfs", self.mountinfo(a, name=f"mountinfo{i}"))):
+                    rc, rec = self.run_launch("claude", extra=list(extra), cwd=target, env_extra={"BB_WRIT_MOUNTINFO": str(info)})
+                    self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                    runs[which] = [d for d in self.claude_fs()["denyRead"] if os.path.realpath(d) == str(common)]
+                self.assertTrue(runs["none"], "マウントが無いとき、共通ディレクトリを指す ~/.aws を拒んでいない（テストの前提）")
+                self.assertIn(str(a), self.claude_fs()["denyRead"], "マウント A が拒む一覧に無い")
+                self.assertEqual(runs["drvfs"], runs["none"], "戻した共通ディレクトリそのものを指す拒否が、マウントに畳まれた")
 
     def test_the_home_tools_inside_a_drvfs_mount_are_reopened_for_the_claude_reader_with_their_denies_kept(self):
         """ホームがマウント A の中に在ると、読み取り専用の Claude Code の子は A を拒み、戻す道具の置き場（ホームのドットのディレクトリ）と
@@ -5927,10 +5975,9 @@ launch.claude_reads = claude_reads
                 self.assertIn(str(ssh), denied, "Git の設定の include の先を含む ~/.ssh が、丸ごと拒む一覧に無い")
                 self.assertEqual([d for d in denied if d.startswith(f"{ssh}/")], [], "~/.ssh を、中を 1 つずつ拒む形に割っている")
 
-    def test_a_drvfs_mount_holding_the_launcher_stays_readable_for_the_claude_writer_only(self):
-        """書く子の Bash は launcher 自身の置き場の scripts/work.py を実行する。読み取り専用の子（監査役でない）には渡さない。
-        前提は一時の置き場が launcher の置き場の外（skip_if_tmp_under_launcher）。"""
-        self.skip_if_tmp_under_launcher()
+    def test_a_drvfs_mount_at_the_launchers_place_is_spared_for_the_claude_writer_only(self):
+        """マウント先が launcher 自身の置き場そのもの。書く子は、読ませる場所（scripts/work.py を実行する launcher の置き場）がマウントの根
+        そのものなので拒まない。読み取り専用の子（監査役でない）は launcher の置き場を読ませないので拒む。"""
         info = self.mountinfo(ROOT)
         _, wt = self.worktree("own")
         rc, rec = self.run_launch("claude", extra=["--write"], cwd=wt, env_extra={"BB_WRIT_MOUNTINFO": str(info)})
@@ -5939,6 +5986,19 @@ launch.claude_reads = claude_reads
         rc, rec = self.run_launch("claude", cwd=wt, env_extra={"BB_WRIT_MOUNTINFO": str(info)})
         self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
         self.assertIn(str(ROOT), self.denied_by("claude"), "読み取り専用の子で、launcher 自身の置き場のマウントが拒む一覧に無い")
+
+    def test_the_claude_writer_reopens_the_launchers_place_inside_a_drvfs_mount(self):
+        """launcher の置き場がマウントの中（根ではない）に在ると、書く子はマウントを拒み、launcher の置き場を戻す（子の Bash が
+        scripts/work.py を実行できる）。マウントの中の、launcher の置き場の外は読めない。"""
+        info = self.mountinfo(ROOT.parent)
+        _, wt = self.worktree("own-inside")
+        rc, rec = self.run_launch("claude", extra=["--write"], cwd=wt, env_extra={"BB_WRIT_MOUNTINFO": str(info)})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        fs = self.claude_fs()
+        self.assertIn(str(ROOT.parent), fs["denyRead"], "launcher の置き場を含むマウントが拒む一覧に無い")
+        self.assertIn(str(ROOT), fs["allowRead"], "マウントの中の launcher の置き場が allowRead に無い")
+        self.assertTrue(claude_readable(ROOT / "scripts" / "work.py", fs), "マウントの中の launcher の scripts を読めない")
+        self.assertFalse(claude_readable(ROOT.parent / f"{ROOT.name}-sibling", fs), "マウントの中の、launcher の置き場の外を読める")
 
     def test_a_resumed_child_reads_the_mountinfo_again_for_drvfs(self):
         """続き（--resume）の起動も、mountinfo をその時点で読み直す。"""
@@ -5957,7 +6017,7 @@ launch.claude_reads = claude_reads
         self.assertTrue({str(a), str(b)} <= set(self.denied_by("claude")), "続きの起動で、読み直した mountinfo のマウント A・B が拒む一覧に無い")
 
     def test_mountinfo_without_drvfs_lines_changes_no_denies(self):
-        """drvfs の行が無い mountinfo（drvfs でない 9p の行だけ）・空の mountinfo・無い mountinfo で、拒む一覧は同じで、ホーム・設定・
+        """drvfs の行が無い mountinfo（drvfs でない 9p の行だけ）・空の mountinfo・無い mountinfo で、拒む一覧と Claude Code の子の allowRead は同じで、ホーム・設定・
         状態の置き場の外を拒まない（macOS・ふつうの Linux では何も変わらない）。"""
         home = self.home = self.home.resolve()
         t = Path(self.tmp.name).resolve()
@@ -5969,12 +6029,14 @@ launch.claude_reads = claude_reads
         for i, (host, extra) in enumerate(self.DRVFS_KINDS):
             with self.subTest(host=host, extra=extra):
                 target = self.drvfs_target(bool(extra), self.grok_target().resolve() if host == "grok" else t / "work", f"t{i}")
-                runs = []
+                runs, allows = [], []
                 for info in (os.devnull, self.mountinfo(name="no-drvfs"), empty, t / "no-mountinfo"):
                     rc, rec = self.run_launch(host, extra=list(extra), cwd=target, env_extra={"BB_WRIT_MOUNTINFO": str(info)})
                     self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
                     runs.append(sorted(self.denied_by(host)))
+                    allows.append(sorted(self.claude_fs()["allowRead"]) if host == "claude" else [])
                 self.assertEqual(runs, [runs[0]] * len(runs), "drvfs の行が無い mountinfo の形で、拒む一覧が変わった")
+                self.assertEqual(allows, [allows[0]] * len(allows), "drvfs の行が無い mountinfo の形で、Claude Code の子の allowRead が変わった")
                 self.assertTrue(runs[0], "拒む一覧が空")
                 real = {d: Path(os.path.realpath(d)) for d in runs[0]}  # 設定・状態の置き場は、解く前と解いた道筋の両方で拒む
                 self.assertEqual([d for d in runs[0] if not any(r == real[d] or r in real[d].parents for r in roots)], [],

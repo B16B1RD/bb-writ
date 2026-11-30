@@ -216,8 +216,11 @@ def drvfs_denies(needed: list[Path], reopen: bool = False) -> list[Path]:
     drvfs でないマウント（別名のマウントなど）と、ホームの外のほかの場所。マウント先の親が大文字小文字を区別しない配置。
     マウント先の道筋を通らない道（拒まないマウントの中の Windows のプログラムの起動など）。拒んだマウントの中の道具（PATH に在る
     Windows 側のプログラムなど）は、子から使えない。Claude Code の書く子は、ホームの設定・dotfiles（~/.npmrc など。認証情報の
-    置き場の一覧に無いもの）が symlink で拒むマウントの中を指していると、それを読めない（行き先は needed に数えない。数えると、
-    認証情報の置き場を Windows 側へ symlink した機械で、そのマウントを拒めなくなる）。bb-writ の状態の置き場が拒むマウントの中に在ると、
+    置き場の一覧に無いもの）が symlink で拒むマウントの中を指していると、それを読めない（対象を Windows 側に置いたときも同じで、
+    読ませる場所を含むマウントを拒まなかった前の版では読めた）。行き先は needed に数えない（数えると、その行き先を allowRead に
+    戻すことになり、ホームの下の symlink が指す Windows 側のファイルを、認証情報かどうか見分けずに読ませる）。
+    戻した場所の中に残す拒否は場所ごとの拒否なので、drvfs では大文字小文字を変えた綴りで外れうる。
+    入れ子の drvfs のマウントで、外側の拒否が内側のマウントの読みも止めるかは、実物で確かめていない。bb-writ の状態の置き場が拒むマウントの中に在ると、
     読み取り専用の Grok の子は起動に失敗する（sandbox が、その中の自分の home に書けない）。設定の置き場が drvfs の中に在る配置は、
     実物の子で確かめていない。マウント先の道筋が UTF-8 でない配置は守らない（読み取り専用の Codex・Grok の子は起動に失敗し、
     Claude Code の子では拒否が効くとは限らない）。git_config_files の一覧の限界: 一覧に在れば、git が
@@ -235,9 +238,10 @@ def drvfs_denies(needed: list[Path], reopen: bool = False) -> list[Path]:
 
 
 def drvfs_reopened(needed: list[Path], mounts: list[Path]) -> list[Path]:
-    """needed のうち、解いた道筋が拒むマウントの中（マウントそのものは除く）に在るものの、解いた道筋（Claude Code の子の allowRead に戻す）。"""
+    """needed のうち、解いた道筋が拒むマウントの中（マウントそのものは除く）に在るものの、解いた道筋（Claude Code の子の allowRead に戻す）。
+    在る道筋だけを返す（無い行き先の symlink は戻さない）。"""
     real = (Path(os.path.realpath(p)) for p in needed)
-    return list(dict.fromkeys(r for r in real if any(m in r.parents for m in mounts)))
+    return list(dict.fromkeys(r for r in real if any(m in r.parents for m in mounts) and os.path.lexists(r)))
 
 
 def fold_into(denies: list[Path], mounts: list[Path], reopened: list[Path] = ()) -> list[Path]:
