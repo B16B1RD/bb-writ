@@ -6115,7 +6115,7 @@ class TestLaunch(unittest.TestCase):
 
     def test_the_state_place_exists_before_the_read_rules_and_a_bad_one_stops_the_launch(self):
         # 子の読みの規則を組む時点で状態の置き場が在ること（無い道筋は sandbox がホームに空の場所を作りうる）と、作れなければ
-        # 子を起こさず引数の誤りで止まり、空の --out を残さないこと（収束後の審査）
+        # 子を起こさず引数の誤りで止まり、空の --out を残さない（拒んだ記録だけを書く。#112）こと（収束後の審査）
         state = Path(self.tmp.name) / "state-fresh"
         patch = f"""
 _reads = launch.claude_reads
@@ -6133,7 +6133,10 @@ launch.claude_reads = claude_reads
         p = self.run_launch("claude", extra=["--out", str(Path(self.tmp.name) / "out-b")], env_extra={"BB_WRIT_STATE_DIR": str(bad)}, raw=True)
         self.assertEqual(p.returncode, 2, p.stderr)
         self.assertIn("状態の置き場", p.stderr)
-        self.assertFalse((Path(self.tmp.name) / "out-b").exists())
+        self.assertEqual(sorted(x.name for x in (Path(self.tmp.name) / "out-b").iterdir()), ["record.json"])
+        rec = json.loads((Path(self.tmp.name) / "out-b" / "record.json").read_text(encoding="utf-8"))
+        self.assertEqual(rec["status"], "rejected", rec)
+        self.assertIn("状態の置き場", rec["problems"][0])
 
     def test_home_dotfiles_judges_symlinks_by_the_real_home(self):
         # HOME が symlink の道筋でも、行き先がホームの中のドットのファイルの symlink は、読み取り専用の子に拒む（Codex・Grok の子。見るのは Codex）
@@ -8292,6 +8295,85 @@ launch.claude_reads = claude_reads
                            env=env, capture_output=True, text=True)
         self.assertNotEqual(p.returncode, 0)
         self.assertEqual((out / 'record.json').read_text(), record)
+
+    def wait_for(self, out, seconds="30"):
+        """`--wait <out>` を呼び、終了コード・1 行の JSON・かかった秒を返す。"""
+        started = time.monotonic()
+        p = subprocess.run([sys.executable, "-B", str(LAUNCH), "--wait", str(out), "--seconds", seconds],
+                           capture_output=True, text=True, timeout=120)
+        return p.returncode, json.loads(p.stdout), time.monotonic() - started
+
+    def assert_rejected(self, p, out, reason):
+        """拒んだ起動が、終了コード 2 と `launch.py: error:` で終わり、--out に rejected の記録を書き、同じ中身を標準出力に出したこと。"""
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("launch.py: error: ", p.stderr)
+        self.assertIn(reason, p.stderr)
+        rec = json.loads((out / "record.json").read_text(encoding="utf-8"))
+        self.assertEqual((rec["status"], rec["resumable"], rec["out"], len(rec["problems"])),
+                         ("rejected", False, str(out.resolve()), 1), rec)
+        self.assertIn(reason, rec["problems"][0])
+        self.assertEqual(json.loads(p.stdout), rec)
+        return rec
+
+    def test_a_refused_launch_writes_a_rejected_record_so_waiting_returns_at_once(self):
+        # 引数の誤りで拒んだ launcher は --out に何も書かず、--wait は上限まで待って done: false を返し続けた
+        # （指揮者が拒まれた起動を約 25 分待った。#112）
+        out = self.state / "refused"
+        p = self.run_launch(None, raw=True, extra=["--resume", str(self.state / "no-such-record"), "--host", "claude", "--out", str(out)])
+        rec = self.assert_rejected(p, out, "--resume の記録を読めない")
+        rc, r, took = self.wait_for(out)
+        self.assertEqual((rc, r["done"], r["status"], r["problems"], r["out"]), (0, True, "rejected", rec["problems"], str(out)), r)
+        self.assertLess(took, 15)  # 上限（30 秒）まで待たずに返る
+
+    def test_argument_errors_and_refused_combinations_also_write_the_record_but_not_the_delegation_log(self):
+        # argparse 自身が拒むもの（知らない引数・必須の引数が無い）と、main が拒む組み合わせ。拒んだ記録は delegations.jsonl に足さない
+        # （関門と session_history に数えない）
+        self.run_launch("codex")
+        log = self.state / "delegations.jsonl"
+        before = log.read_text(encoding="utf-8")
+        env = self.launch_env()
+        for name, args, reason in (
+                ("unknown", ["--host", "codex", "--cwd", str(self.cwd), "--prompt-file", str(self.prompt), "--no-such"], "--no-such"),
+                ("no prompt", ["--host", "codex", "--cwd", str(self.cwd)], "--prompt-file"),
+                ("combination", ["--host", "codex", "--cwd", str(self.cwd), "--prompt-file", str(self.prompt), "--write", "--interrogate"],
+                 "--interrogate は読み取り専用の審査役に付ける")):
+            with self.subTest(name):
+                out = self.state / "refused" / name.replace(" ", "-")
+                p = subprocess.run([sys.executable, str(LAUNCH), *args, "--out", str(out)], env=env, capture_output=True, text=True, timeout=120)
+                self.assert_rejected(p, out, reason)
+                rc, r, took = self.wait_for(out)
+                self.assertEqual((rc, r["done"], r["status"]), (0, True, "rejected"), r)
+                self.assertLess(took, 15)
+        self.assertEqual(log.read_text(encoding="utf-8"), before)
+
+    def test_a_refused_launch_leaves_an_existing_or_unmakable_out_as_it_was(self):
+        # 在る --out（symlink を含む）は上書きしない。作れない --out は、作れなかったことと元の理由を出して、記録を書かずに終わる
+        env = self.launch_env()
+        bad = ["--host", "codex", "--cwd", str(self.cwd), "--prompt-file", str(self.prompt), "--no-such"]
+        old = self.state / "old"
+        old.mkdir()
+        (old / "record.json").write_text('{"status": "ok"}', encoding="utf-8")
+        dangling = self.state / "dangling"
+        dangling.symlink_to(self.state / "nowhere")
+        (self.state / "a-file").write_text("x")
+        for out in (old, dangling, self.state / "a-file" / "out"):
+            with self.subTest(str(out)):
+                p = subprocess.run([sys.executable, str(LAUNCH), *bad, "--out", str(out)], env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
+                self.assertIn("launch.py: error: unrecognized arguments: --no-such", p.stderr)
+        self.assertEqual(sorted(x.name for x in old.iterdir()), ["record.json"])
+        self.assertEqual((old / "record.json").read_text(encoding="utf-8"), '{"status": "ok"}')
+        self.assertFalse((self.state / "nowhere").exists())
+        self.assertIn("--out に拒んだ記録を書けない", p.stderr)  # 作れない（親がファイル）ことを黙らない
+
+    def test_a_rejected_record_cannot_be_resumed(self):
+        refused = self.state / "refused"
+        self.assert_rejected(self.run_launch("codex", raw=True, extra=["--write", "--interrogate", "--out", str(refused)]),
+                             refused, "--interrogate")
+        out = self.state / "again"
+        p = self.run_launch(None, raw=True, extra=["--resume", str(refused), "--out", str(out)])
+        self.assert_rejected(p, out, "続きから起動するのに要るもの")
+        self.assertFalse(self.args_file.exists(), "拒んだ記録から子を起動した")
 
 
 

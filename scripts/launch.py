@@ -2116,6 +2116,8 @@ def wait_main(argv: list[str]) -> int:
     --file は在って空でなく、5 秒書き足されていなければ終わりと見る。どれかが終わればすぐ 1 行の JSON を出して終了コード 0
     （done は真。finished に終わったもの、pending に待っているもの。終わった launcher が 1 つ目にあれば、その status・problems・out も上に出す）。
     どれも終わらないまま上限に来たら、done が偽の 1 行を出して終了コード 3（まだ動いているか、記録を書けずに止まった。止まったかは launcher の pid で見る）。
+    起動を拒んだ launcher も、--out があれば status rejected の記録を書くので、すぐ終わりを返す（Parser.error）。記録が無いまま止まるのは、
+    --out を渡さない・もう在る・作れない拒みと、KILL などで記録を書けずに止まった launcher。
     待つ側（指揮者）が、確かめる間隔を自分で決めて短い待ちのループを書かないための手段（確かめるたびに会話の全部を読み直す。
     1 つしか待てなかった 0.35.4 では、launcher の子と Agent の子を同時に待つ場面で、指揮者が自分のループに戻った）。
     既定が 170 秒なのは、Claude Code の背景の subagent（対話のセッションの指揮者）の前景の Bash が、timeout に 180 秒より長い値を渡しても
@@ -2161,10 +2163,45 @@ def wait_main(argv: list[str]) -> int:
             return 3
         time.sleep(min(2, max(deadline - time.monotonic(), 0.05)))
 
+class Parser(argparse.ArgumentParser):
+    out = None  # main が先に読んだ --out（無ければ None）
+
+    def error(self, message):
+        """起動を拒む（argparse 自身の誤りと、main の ap.error の全部）。--out が渡され、その道筋がまだ無ければ、そこを作って
+        record.json に status rejected・problems（拒んだ理由）・resumable 偽の記録を 1 回の書き込みで書き、同じ中身の 1 行を標準出力に
+        出してから、今までどおり `launch.py: error:` を標準エラーに出して終了コード 2 で終わる。背景で起こした launcher を待つ --wait が、
+        拒んだ起動もすぐ終わりと見分けるため（拒んだ launcher を、--wait が上限まで待ち続けた。#112）。拒んだ記録は delegations.jsonl に
+        足さない（関門と session_history に数えない）。--resume に渡すと、要るものが無い記録として拒む。
+        記録を書かずに今までどおり終わるもの:
+        - --out を渡さない起動。記録の既定の置き場は起動ごとの名前で、呼んだ側が知らない（待てない）。
+        - --out がもう在る（壊れた symlink を含む。「--out がもうある」の拒みもここ）。前の起動の記録を上書きしない。
+        - --out を作れない・書けない。その失敗を標準エラーに出してから、元の理由で終わる（作れていたディレクトリは残る）。
+        担当を取れない書く子・起動の前の準備ができない起動は、ここを通らず、unavailable・failed の記録を書く。"""
+        if self.out is not None and not os.path.lexists(self.out):
+            out = self.out.resolve()
+            body = json.dumps({"status": "rejected", "problems": [message], "out": str(out), "resumable": False}, ensure_ascii=False)
+            try:
+                out.mkdir(parents=True, exist_ok=False)
+                (out / "record.json").write_text(body, encoding="utf-8", errors="backslashreplace")
+            except OSError as e:
+                print(f"launch.py: --out に拒んだ記録を書けない: {e!r}", file=sys.stderr)
+            else:
+                sys.stdout.reconfigure(errors="backslashreplace")
+                print(body)
+        super().error(message)
+
+
 def main() -> int:
     if sys.argv[1:2] == ["--wait"]:
         return wait_main(sys.argv[2:])
-    ap = argparse.ArgumentParser()
+    ap = Parser()
+    # 拒む理由を出す前に（argparse 自身の誤りでも）、--out だけを緩く読む。読めなければ（値が無いなど）--out が無いのと同じ
+    loose = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+    loose.add_argument("--out", type=Path)
+    try:
+        ap.out = loose.parse_known_args()[0].out
+    except argparse.ArgumentError:
+        pass
     ap.add_argument("--host", choices=("claude", "codex", "grok"))
     ap.add_argument("--cwd", type=Path)
     ap.add_argument("--prompt-file", type=Path, required=True)
