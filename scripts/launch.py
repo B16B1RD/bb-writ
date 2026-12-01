@@ -1239,7 +1239,9 @@ def missing_login(host: str) -> NoLogin | None:
 
 def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]:
     cfg = config_dir()
-    env = dict(os.environ)
+    # 親の対話のセッションの印（--wait の既定を長くする）を子に渡さない。子は対話のセッションでなく、--seconds なしの --wait は 170 秒のまま
+    # （Claude Code の子は下で CLAUDE* を外し、読み取り専用の子は read_only_env でも外れる）
+    env = {k: v for k, v in os.environ.items() if k != WAIT_ATTENDED_VARIABLE}
     # 専用ログインを道具より先に見る（基本機能だけの利用者は、たいてい dotenvx も無い。道具の不足に隠れると no_login が付かない）
     lacking = missing_login(a.host)
     if lacking:
@@ -2319,12 +2321,17 @@ def launcher_error(out_dir: Path) -> str:
 
 
 WAIT_ATTENDED_VARIABLE = "CLAUDE_CODE_SESSION_ATTENDED"
+WAIT_NO_BACKGROUND_VARIABLE = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
 WAIT_SECONDS_ATTENDED, WAIT_SECONDS_UNATTENDED = 1800, 170
 
 
 def default_wait_seconds(env) -> int:
     """--seconds を渡さない --wait の上限の秒。環境（写像）の CLAUDE_CODE_SESSION_ATTENDED がちょうど "1"（対話の Claude Code の
-    セッションの Bash。本体でも fork した子でも）なら 1800、ほか（無い・"0"・空・空白つき・ほかの値）は 170。理由は wait_main の docstring。"""
+    セッションの Bash。本体でも fork した子でも）なら 1800、ほか（無い・"0"・空・空白つき・ほかの値）は 170。
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS が立っていれば（空・0・false・no・off 以外。大文字小文字は区別しない）、前景の呼び出しが
+    背景に回らないので 170。理由は wait_main の docstring。"""
+    if env.get(WAIT_NO_BACKGROUND_VARIABLE, "").lower() not in ("", "0", "false", "no", "off"):
+        return WAIT_SECONDS_UNATTENDED
     return WAIT_SECONDS_ATTENDED if env.get(WAIT_ATTENDED_VARIABLE) == "1" else WAIT_SECONDS_UNATTENDED
 
 
@@ -2344,10 +2351,13 @@ def wait_main(argv: list[str]) -> int:
     指揮者は返答を終えて、待ちの終わりの知らせで起こし直される。そこで、どれかが終わるまで 1 回で長く待ち、空振り（何も終わらずに返る
     呼び出しのたびに、指揮者が会話の全部を読み直す）を無くす（#116）。非対話（claude -p）では、背景のタスクの終わりで起こし直されず、
     途中の返答の文が結果になって終わるので、前景の上限 180 秒の内の 170 秒で返り、指揮者がくり返す。
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS が立つ対話のセッションでは、前景の呼び出しが背景に回らずに止められるので、170 秒のまま
+    （この変数が対話のセッションの Bash の環境に届くことは、2.1.333 で見た）。launcher の Claude Code の子は CLAUDE* を受け継がず、
+    Codex・Grok の子からは command がこの変数を外すので、子の値は親の値にならない。対話のセッションの Bash から起こした claude -p は、
+    1 を受け継いでも 0 に上書きする（2.1.333 で見た）。
     守らない範囲: Claude Code がこの変数を渡さなくなれば、対話のセッションでも 170 秒に戻る（空振りが戻るだけで、待ちは壊れない）。
     対話のセッションで、launcher が記録を書かずに止まったことは、上限の 1800 秒が過ぎて done が偽の 1 行が返るまで分からない。
-    変数が 1 なのに前景の Bash が背景に回らない環境（CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 の対話のセッションなど）では、
-    Bash の timeout で止められ、1 行の JSON が出ない。
+    変数が 1 なのに前景の Bash が背景に回らない、ほかの環境では、Bash の timeout で止められ、1 行の JSON が出ない。
     record.json は 1 回の書き込みで書くので、書きかけ（JSON として読めない）は、まだ終わっていないと見る。"""
     ap = argparse.ArgumentParser(prog="launch.py --wait")
     ap.add_argument("out", type=Path, nargs="*")
