@@ -9513,12 +9513,16 @@ class TestWait(unittest.TestCase):
         # （https://code.claude.com/docs/en/tools-reference の「Foreground commands that move to the background」）:
         # "In an interactive session, a background subagent's command can move after 3 minutes, before its timeout."
         # 余裕の 5 秒は、python の起動と、上限に来てから結果の 1 行を返すまでの分。
-        # 既定は、--help の「既定 N 秒」、wait_main の docstring の「既定 N）」、delegate・conduct の「約 N 秒」、playbook-verify の
-        # 「`timeout N gh run watch」、AGENTS.md の `launch.py --wait ` の行の「約 N 秒」が同じ N であることを見る。
-        # 上限は、3 つのスキル（delegate・conduct・playbook-verify）の、--wait・gh run watch の呼び方の句（delegate は、背景の launcher を待つ句と、
-        # 指揮者が自分で流すコマンドを待つ句の 2 つ）が、Bash の timeout に 180000 を渡すと言うことを見る。
-        # 守らない範囲: 既定の値は --help が出す値で読むので、help に値を直書きして argparse の既定だけを変える書き換え、
-        # 既定のときだけ長く待つ書き換えは見ない。「180 秒」と書く文（docstring・AGENTS.md の行・delegate）の値、Agent の子への
+        # ここで見る既定は、非対話の実行（claude -p。前景の Bash が背景に回らず、指揮者が上限の内で返る呼び出しをくり返す）の既定。
+        # 対話のセッションの既定（1800 秒。呼び出しは 180 秒で背景に回る）は test_the_default_wait_is_long_only_when_the_claude_code_session_is_attended が見る。
+        # 既定は、--help の「既定 N 秒」、wait_main の docstring の「既定 N）」、delegate・conduct の「約 N 秒」、AGENTS.md の
+        # `launch.py --wait ` の行の「約 N 秒」が同じ N であることを見る。
+        # 上限は、2 つのスキル（delegate・conduct）の --wait の呼び方の句（delegate は、背景の launcher を待つ句と、指揮者が自分で流す
+        # コマンドを待つ句の 2 つ）が、Bash の timeout に 180000 を渡すと言うことを見る。playbook-verify は、Claude Code では CI を
+        # delegate の、指揮者が自分で流すコマンドの形（gh run watch を背景に回し、終了コードのファイルを --wait --file で待つ）で待つと
+        # 言うことだけを見る（Claude Code の形の `timeout N gh run watch` は無くした。CI が終わるまで空振りをくり返したため。#116）。
+        # 守らない範囲: 既定の値は --help が出す値で読むので、help に値を直書きして argparse の既定だけを変える書き換えは見ない。
+        # playbook-verify の Codex・Grok Build の `timeout 540 gh run watch` と 124 の文、「180 秒」と書く文（docstring・AGENTS.md の行・delegate）の値、Agent の子への
         # 依頼文の 170 と 180000、explore の待ち方（どちらも、conduct の側の値と、explore が conduct と同じ文かを
         # test_explore_waits_as_conduct_says が見る）、Codex・Grok Build の 540、古い値を新しい値と並べて書き足す書き換えも見ない。
         # 文の句の言い回しを変える書き換え（落ちる）と、値の後退は区別しない。
@@ -9533,14 +9537,17 @@ class TestWait(unittest.TestCase):
         doc = load_launch().wait_main.__doc__ or ""
         self.assertTrue(f"既定 {default}）" in doc, f"wait_main の docstring が「既定 {default}）」と言わない（--help の既定と違う）")
         skills = {name: (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8") for name in ("delegate", "conduct", "playbook-verify")}
+        ci = "`gh run watch --exit-status <id>` を背景に回し、終了コードのファイルを `--wait --file` で待つ"
+        self.assertTrue(ci in skills["playbook-verify"],
+                        f"skills/playbook-verify/SKILL.md が、Claude Code で CI を待つ形を「{ci}」と言わない（delegate の、指揮者が自分で流すコマンドの形）")
         rows = [line for line in (ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines() if line.startswith("| ") and "`launch.py --wait " in line]
         self.assertEqual(len(rows), 1, "AGENTS.md の規則の表に、launch.py --wait の行が 1 つでない")
-        says = {"delegate": f"約 {default} 秒", "conduct": f"約 {default} 秒", "playbook-verify": f"`timeout {default} gh run watch"}
+        says = {"delegate": f"約 {default} 秒", "conduct": f"約 {default} 秒"}
         for name, phrase in says.items():
             self.assertTrue(phrase in skills[name], f"skills/{name}/SKILL.md が --wait の既定 {default} 秒を「{phrase}」の形で言わない")
         self.assertTrue(f"約 {default} 秒" in rows[0], f"AGENTS.md の --wait の行が「約 {default} 秒」と言わない")
         bash = {"delegate": (f"`timeout` に {limit * 1000}", f"--wait --file <終了コードのファイル>` を、Bash の `timeout` {limit * 1000} で"),
-                "conduct": (f"`timeout` {limit * 1000}（",), "playbook-verify": (f"`timeout` {limit * 1000} を渡して",)}
+                "conduct": (f"`timeout` {limit * 1000}（",)}
         for name, phrases in bash.items():
             for phrase in phrases:
                 self.assertTrue(phrase in skills[name],
@@ -9552,7 +9559,8 @@ class TestWait(unittest.TestCase):
         # conduct から切り出し、explore に同じ文字列が在ることを見る。範囲は、始まりの目印（各ファイルに 1 回だけ在る）から、その後の
         # 最初の終わりの目印まで（終わりの目印は、範囲の外にも同じ決まり文句が在ってよい）。
         # - 指揮者が Agent の子を待つ文: 「`Agent` の子を待つ間は、返答を終えない」から「待つループを自分で書かない。」まで。
-        #   --wait --file・Bash の timeout 180000・--wait の既定の「約 N 秒」（--help の値）を含む。
+        #   --wait --file・Bash の timeout 180000・--wait の既定の「約 N 秒」（--help の値）と、返答を終えてよいのは --wait が背景に回った
+        #   ときだけということ・そのときの進め方を delegate の「`--wait` の結果の読み方」に指すこと（#116）を含む。
         # - Agent の子への依頼文の待ち方: 「1 回の前景の実行は」から「報告は最後の 1 回にすること」まで。
         #   「1 回の前景の実行は 170 秒までにし」・「170 秒までの前景の呼び出し」・「`timeout` には 180000」・`run_in_background` を含む
         #   （170 は範囲に 2 回在るので、句を分けて両方を見る。始まりの目印には 170 を入れない）。
@@ -9574,7 +9582,9 @@ class TestWait(unittest.TestCase):
             stop = text.find(end, at) if at >= 0 else -1
             return text[at:stop + len(end)] if stop >= 0 else None
 
-        ranges = (("`Agent` の子を待つ間は、返答を終えない", "待つループを自分で書かない。", ("--wait --file", "`timeout` 180000", f"約 {default[0]} 秒")),
+        ranges = (("`Agent` の子を待つ間は、返答を終えない", "待つループを自分で書かない。",
+                   ("--wait --file", "`timeout` 180000", f"約 {default[0]} 秒", "返答を終えてよいのは、下の `--wait` の呼び出しが背景に回ったと返したときだけ",
+                    "`delegate` の「待ち方と止め方」の「`--wait` の結果の読み方」")),
                   ("1 回の前景の実行は", "報告は最後の 1 回にすること", ("1 回の前景の実行は 170 秒までにし", "170 秒までの前景の呼び出し", "`timeout` には 180000", "`run_in_background`")))
         for start, end, musts in ranges:
             with self.subTest(start=start):
@@ -9588,6 +9598,28 @@ class TestWait(unittest.TestCase):
                 self.assertTrue(shared in texts["explore"],
                                 f"skills/explore/SKILL.md の「{start}」の範囲が、conduct の同じ範囲と一字一句同じでない\n"
                                 f"conduct: {shared}\nexplore: {theirs if theirs is not None else '（同じ目印で切り出せない）'}")
+
+    def test_delegate_says_a_conductor_ends_its_reply_only_when_the_wait_moved_to_the_background(self):
+        # 対話のセッションでは、--wait が既定で 1800 秒まで待ち、前景の呼び出しは 180 秒で背景に回る。そのとき指揮者は返答を終え、
+        # 待ちの終わりの知らせで起こし直される（前景の待ちの 4 割余りが、何も終わらずに返る空振りだった。#116）。非対話（claude -p）では
+        # 起こし直されないので、指揮者が自分で run_in_background を付けると、途中の文が結果になって終わる。
+        # delegate の「`--wait` の結果の読み方」の箇条（`- ` で始まる 1 行。conduct・explore がこの名前で指す）が、次の目印の句を言うことを見る:
+        # 背景に回った結果の見分け方、同じ待ちをもう 1 つ起こさない、待つものを書いて返答を終える、起こし直された後に出力のファイルの 1 行を読む、
+        # 非対話ではいつも 1 行の JSON で返ってくり返す（約 N 秒は --wait の非対話の既定）、背景に回った結果を見ずに返答を終えない。
+        # 「`run_in_background` を自分では付けない」は、launcher を待つ箇条にあることを見る。
+        # 守らない範囲: 句の周りの文の意味（打ち消す文を足す書き換え）、2 つの形のどちらの箇条からもこの箇条を指すか、
+        # 読んだモデルがそのとおり返答を終えて起こし直されるか（実物の Claude Code でだけ確かめられる）は見ない。
+        text = (ROOT / "skills" / "delegate" / "SKILL.md").read_text(encoding="utf-8")
+        unattended = load_launch().default_wait_seconds({})
+        bullets = [line for line in text.splitlines() if line.startswith("- `--wait` の結果の読み方")]
+        self.assertEqual(len(bullets), 1, "skills/delegate/SKILL.md に「- `--wait` の結果の読み方」で始まる箇条が 1 つでない")
+        for phrase in ("`moved to the background` を含む道具の結果", "同じ待ちをもう 1 つ起こさない",
+                       "何の終わりを待っているかを 1〜2 行だけ書いて返答を終える", "知らせが示す出力のファイルの 1 行の JSON を読んで",
+                       f"非対話の実行では、launcher が約 {unattended} 秒で返すので、いつもこちらになる",
+                       "背景に回ったという結果を見ていないのに、待つために返答を終えない"):
+            self.assertTrue(phrase in bullets[0], f"skills/delegate/SKILL.md の「`--wait` の結果の読み方」の箇条が「{phrase}」と言わない")
+        own = "`--seconds` を渡さずに既定のまま呼び、`run_in_background` を自分では付けない"
+        self.assertTrue(own in text, f"skills/delegate/SKILL.md が、指揮者は --wait に「{own}」と言わない")
 
     def test_the_conductors_agent_children_run_on_one_model_in_every_skill(self):
         # 指揮者が立てる Agent の子の段は delegate の「モデルと effort」が決め、conduct・explore はその値を書いて delegate を指す。
