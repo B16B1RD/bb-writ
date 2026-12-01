@@ -320,7 +320,7 @@ def git_config_files(env: dict) -> set[Path]:
     ホームの下の symlink を通る道筋と bb-writ の状態の置き場は、読み取り専用の Claude Code の子が読めない。読み取り専用の子には
     XDG_CONFIG_HOME を渡さない（READ_ONLY_ENV）ので、その子の git は、利用者が付け替えた $XDG_CONFIG_HOME/git/config を使わず
     ~/.config/git/config を読む（前からの振る舞い。一覧もそれに合わせる）。XDG_CONFIG_HOME が相対の値のとき（書く子だけに渡る）、一覧は
-    launcher の作業ディレクトリから解いたファイルを数え、子の git は子の作業ディレクトリから解く。HOME が相対の値のときも同じ。2 つの
+    launcher の作業ディレクトリから解いたファイルを数え、子の git は子の作業ディレクトリから解く。HOME が相対の値のときも同じ。HOME が空の値（書く子だけ。読み取り専用の子は起動しない）のとき、一覧は GIT_CONFIG_GLOBAL も XDG_CONFIG_HOME も無ければ全体の設定を何も数えない。2 つの
     全体の設定にまたがる includeIf の条件（一方の全体の設定の値を、もう一方の includeIf hasconfig: が見る形）は、ファイルを 1 つずつ
     数えるので評価されず、その先の入れ子を拾わない（子の git がその設定を読めないだけ）。"""
     g = env.get("GIT_CONFIG_GLOBAL")
