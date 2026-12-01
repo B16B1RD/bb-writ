@@ -9733,5 +9733,152 @@ class TestWait(unittest.TestCase):
         self.assertTrue(f"`model: {model}`" in rule[0],
                         f"skills/delegate/SKILL.md の「モデルと effort」の箇条が、指揮者の Agent の子の段 `model: {model}` を言わない（決まりを置く箇所から消えた）")
 
+    def run_wait(self, *args, cwd=None):
+        """--wait を実プロセスで呼び、終了コード・標準出力・標準エラー・かかった秒を返す（引数の誤りでは標準出力が JSON でない）。"""
+        started = time.monotonic()
+        p = subprocess.run([sys.executable, "-B", str(LAUNCH), "--wait", *map(str, args)], capture_output=True, text=True, timeout=60,
+                           env=wait_env(None), cwd=cwd)
+        return p.returncode, p.stdout, p.stderr, time.monotonic() - started
+
+    def writer(self, d, code="pass", ended=True, name="writer.pid"):
+        """待つ対象の書き手の役の本物のプロセスを起こし、pid を `echo $!` と同じ形（末尾に改行）でファイルに書く。
+        ended なら刈ってから返す（終わった書き手）。でなければ、テストの終わりに止めて刈る。"""
+        p = subprocess.Popen([sys.executable, "-c", code])
+        if ended:
+            p.wait()
+        else:
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+        pid_file = Path(d) / name
+        pid_file.write_text(f"{p.pid}\n", encoding="utf-8")
+        return p, pid_file
+
+    def test_a_wait_given_the_writers_pid_returns_lost_at_once_when_the_launcher_ended_without_a_record(self):
+        # launcher が記録を書かずに止まると、--wait は上限（対話のセッションでは 1800 秒）まで返らなかった（#120）。書き手の pid を
+        # --pid で渡すと、書き手が終わっていて record.json が終わりの形でなければ、上限を待たずに lost の 1 行で返る（done は真、終了コード 0）。
+        # out が無い・record.json が無い・書きかけのそれぞれ。out は "out"、--pid には "./out" と、綴りの違う相対の道筋で渡す（abspath でそろえて比べる）。
+        # record.json は書かない（待ちは記録の書き手でない）。
+        for case, body, said in (("no-out", None, "record.json が無い"), ("no-record", "", "record.json が無い"),
+                                 ("half-written", '{"status": "ok", "probl', "JSON として読めない")):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
+                out = Path(d) / "out"
+                if body is not None:
+                    out.mkdir()
+                    if body:
+                        (out / "record.json").write_text(body, encoding="utf-8")
+                p, pid_file = self.writer(d)
+                rc, stdout, stderr, spent = self.run_wait("out", "--pid", "./out", pid_file, "--seconds", "30", cwd=d)
+                self.assertEqual(rc, 0, f"書き手の終わった out を待つ --wait が終了コード 0 で返らない（{case}）: {stdout} {stderr}")
+                r = json.loads(stdout)
+                self.assertLess(spent, 15, f"書き手の終わった out を待つ --wait が、上限まで待った（{case}、{spent:.1f} 秒）")
+                self.assertEqual((r["done"], r["pending"], r["status"], r["out"]), (True, [], "lost", "out"), r)
+                self.assertEqual([sorted(g) for g in r["finished"]], [["out", "problems", "status"]], r)
+                got = r["finished"][0]
+                self.assertEqual((got["out"], got["status"], got["problems"]), ("out", "lost", r["problems"]), r)
+                self.assertEqual(len(got["problems"]), 1, r)
+                self.assertTrue(f"pid {p.pid}" in got["problems"][0] and said in got["problems"][0],
+                                f"lost の理由が、pid {p.pid} と「{said}」を言わない: {got['problems']}")
+                self.assertEqual((out / "record.json").read_text(encoding="utf-8") if body else None,
+                                 body or None, f"--wait が record.json を書いた・変えた（{case}）")
+                self.assertEqual(out.exists(), body is not None, f"--wait が out を作った（{case}）")
+
+    def test_a_wait_given_the_writers_pid_returns_lost_at_once_when_the_file_was_never_written(self):
+        # 指揮者が背景で流すコマンドの外側の bash が、終了コードのファイルを書かずに・空のまま止まった形。ファイルが無い・空のそれぞれで、
+        # 上限を待たずに {"file", "status": "lost", "problems"} の 1 行で返る。1 つ目が --file なので、上の status・out は出さない。
+        for case, body, said in (("missing", None, "ファイルが無い"), ("empty", "", "ファイルが空のまま")):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
+                f = Path(d) / "exit-code"
+                if body is not None:
+                    f.write_text(body, encoding="utf-8")
+                p, pid_file = self.writer(d)
+                rc, stdout, stderr, spent = self.run_wait("--file", f, "--pid", f, pid_file, "--seconds", "30")
+                self.assertEqual(rc, 0, f"書き手の終わった --file を待つ --wait が終了コード 0 で返らない（{case}）: {stdout} {stderr}")
+                r = json.loads(stdout)
+                self.assertLess(spent, 15, f"書き手の終わった --file を待つ --wait が、上限まで待った（{case}、{spent:.1f} 秒）")
+                self.assertEqual((r["done"], r["pending"]), (True, []), r)
+                self.assertEqual([(g.get("file"), g.get("status"), sorted(g)) for g in r["finished"]],
+                                 [(str(f), "lost", ["file", "problems", "status"])], r)
+                self.assertNotIn("status", r)
+                problems = r["finished"][0]["problems"]
+                self.assertTrue(len(problems) == 1 and f"pid {p.pid}" in problems[0] and said in problems[0],
+                                f"lost の理由が、pid {p.pid} と「{said}」を言う 1 文でない: {problems}")
+
+    def test_a_writer_that_wrote_before_it_ended_is_not_lost(self):
+        # 書き手が終わっていても、record.json が読める・ファイルが空でないなら、lost でなく今までどおりの終わりを返す。
+        # --file は、書き手がもう居ないので書き足されず、5 秒たっていなくても終わり。ファイルの時刻を先へ進めて、5 秒の決まりでは
+        # 上限まで終わらない形にし、書き手が自分で書いてから終わる。
+        with tempfile.TemporaryDirectory() as d:
+            out, f = Path(d) / "out", Path(d) / "exit-code"
+            out.mkdir()
+            p, pid_file = self.writer(d, f"import pathlib; pathlib.Path({str(out / 'record.json')!r}).write_text('{{\"status\": \"ok\", \"problems\": []}}')")
+            rc, stdout, stderr, spent = self.run_wait(out, "--pid", out, pid_file, "--seconds", "30")
+            self.assertEqual(rc, 0, f"{stdout} {stderr}")
+            r = json.loads(stdout)
+            self.assertEqual((r["done"], r["finished"], r["status"]), (True, [{"out": str(out), "status": "ok", "problems": []}], "ok"),
+                             f"record.json を書いてから終わった launcher を、今までどおりの終わりで返さない: {r}")
+            later = time.time() + 600
+            p, pid_file = self.writer(d, f"import os, pathlib; f = pathlib.Path({str(f)!r}); f.write_text('0\\n'); os.utime(f, ({later}, {later}))",
+                                      name="file-writer.pid")
+            rc, stdout, stderr, spent = self.run_wait("--file", f, "--pid", f, pid_file, "--seconds", "30")
+            self.assertEqual(rc, 0, f"書いてから終わった書き手の --file を待つ --wait が終了コード 0 で返らない: {stdout} {stderr}")
+            r = json.loads(stdout)
+            self.assertEqual((r["done"], r["finished"]), (True, [{"file": str(f)}]),
+                             f"書いてから終わった書き手の --file を、今までどおりの終わりで返さない: {r}")
+            self.assertLess(spent, 15, f"書き手の終わった、空でない --file を、5 秒の決まりで待った（{spent:.1f} 秒）")
+
+    def test_a_wait_keeps_waiting_while_the_writer_lives_and_returns_what_it_writes(self):
+        # 書き手が生きている間は、--pid を渡しても今までどおり待ち（上限で done が偽、終了コード 3）、書かれたら今までどおりの行を返す。
+        with tempfile.TemporaryDirectory() as d:
+            out, f = Path(d) / "out", Path(d) / "exit-code"
+            p, pid_file = self.writer(d, "import time; time.sleep(60)", ended=False)
+            rc, stdout, stderr, spent = self.run_wait(out, "--file", f, "--pid", out, pid_file, "--pid", f, pid_file, "--seconds", "2")
+            self.assertEqual(rc, 3, f"書き手が生きている out と --file を、上限まで待たない: {stdout} {stderr}")
+            self.assertEqual(json.loads(stdout), {"done": False, "pending": [str(out), str(f)], "waited_s": 2.0}, stdout)
+            record = out / "record.json"
+            p, pid_file = self.writer(d, "import os, pathlib, time; time.sleep(2); os.mkdir({0!r}); pathlib.Path({1!r}).write_text("
+                                         "'{{\"status\": \"ok\", \"problems\": []}}'); time.sleep(1)".format(str(out), str(record)),
+                                      ended=False, name="launcher.pid")
+            rc, stdout, stderr, spent = self.run_wait(out, "--pid", out, pid_file, "--seconds", "30")
+            self.assertEqual(rc, 0, f"{stdout} {stderr}")
+            r = json.loads(stdout)
+            self.assertEqual((r["done"], r["finished"]), (True, [{"out": str(out), "status": "ok", "problems": []}]),
+                             f"生きていた書き手が書いた record.json を、今までどおりに返さない: {r}")
+            self.assertLess(spent, 15, f"書かれた record.json を、上限まで待った（{spent:.1f} 秒）")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "ゾンビを /proc で見るのは Linux だけ")
+    def test_a_writer_left_as_a_zombie_counts_as_ended_on_linux(self):
+        # 終わったが親がまだ刈っていない書き手（ゾンビ）は、os.kill(pid, 0) が通る。Linux では /proc/<pid>/stat の状態 Z で終わったと数え、
+        # 上限を待たずに lost を返す。ここでは、このテストのプロセスが書き手の親で、待つ間は刈らない。
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "out"
+            p, pid_file = self.writer(d, ended=False)
+            rc, stdout, stderr, spent = self.run_wait(out, "--pid", out, pid_file, "--seconds", "30")
+            self.assertEqual(rc, 0, f"ゾンビの書き手の out を待つ --wait が終了コード 0 で返らない: {stdout} {stderr}")
+            r = json.loads(stdout)
+            self.assertEqual((r["done"], r["status"]), (True, "lost"), f"ゾンビの書き手を、終わったと数えない: {r}")
+            self.assertLess(spent, 15, f"ゾンビの書き手の out を、上限まで待った（{spent:.1f} 秒）")
+
+    def test_wrong_pid_arguments_are_refused_before_waiting(self):
+        # --pid の誤り（待つ対象に無い道筋、同じ対象に 2 回、読めない pid のファイル、正の整数でない中身）は、待たずに終了コード 2。
+        with tempfile.TemporaryDirectory() as d:
+            out, f = Path(d) / "out", Path(d) / "exit-code"
+            p, good = self.writer(d)
+            files = {}
+            for name, body in (("empty", ""), ("word", "abc"), ("zero", "0"), ("negative", "-3"), ("fraction", "1.5"),
+                               ("wide-digits", "１２"), ("two", "12 13"), ("not-utf8", b"\xff\xfe")):
+                files[name] = Path(d) / f"{name}.pid"
+                (files[name].write_bytes if isinstance(body, bytes) else files[name].write_text)(body)
+            cases = [("other-target", ("--pid", Path(d) / "other", good)),
+                     ("same-target-twice", ("--pid", out, good, "--pid", f"{d}/./out", good)),
+                     ("missing-pid-file", ("--pid", out, Path(d) / "missing.pid")),
+                     ("pid-file-is-a-directory", ("--pid", out, d)),
+                     *((f"pid-file-{name}", ("--pid", out, path)) for name, path in files.items())]
+            for case, extra in cases:
+                with self.subTest(case=case):
+                    rc, stdout, stderr, spent = self.run_wait(out, "--file", f, *extra, "--seconds", "30")
+                    self.assertEqual((rc, stdout), (2, ""), f"--pid の誤り（{case}）を、待たずに引数の誤りにしない: {stdout} {stderr}")
+                    self.assertTrue("launch.py --wait: error: --pid" in stderr, f"--pid の誤り（{case}）の理由が出ない: {stderr}")
+                    self.assertLess(spent, 15, f"--pid の誤り（{case}）で待った（{spent:.1f} 秒）")
+
 if __name__ == "__main__":
     unittest.main()

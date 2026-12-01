@@ -2337,15 +2337,62 @@ def default_wait_seconds(env) -> int:
     return WAIT_SECONDS_ATTENDED if env.get(WAIT_ATTENDED_VARIABLE) == "1" else WAIT_SECONDS_UNATTENDED
 
 
+def writer_gone(pid: int) -> bool:
+    """待つ対象の書き手（pid）がもう居ないか。os.kill(pid, 0) が ProcessLookupError なら居ない（pid_t に収まらない値も、そのプロセスは
+    在りえないので居ないと数える）。PermissionError は、ほかの利用者のプロセスとして生きている。Linux では、/proc/<pid>/stat の状態が
+    Z（ゾンビ。終わったが、親がまだ刈っていない）でも居ないと数える。状態は、comm に空白・括弧が入りうるので、最後の ")" の後で読み、
+    読めなければ os.kill の結果のまま（生きている）。守らない範囲は wait_main の docstring。"""
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError):
+        return True
+    except PermissionError:
+        return False
+    if sys.platform.startswith("linux"):
+        try:
+            fields = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()
+        except OSError:
+            return False
+        return fields[:1] == [b"Z"]
+    return False
+
+
 def wait_main(argv: list[str]) -> int:
-    """`launch.py --wait <out>... [--file <道筋>]...`: 背景で起こした launcher と、Agent の子に書かせる報告のファイルの終わりを、
+    """`launch.py --wait <out>... [--file <道筋>]... [--pid <待つ対象の道筋> <pid のファイル>]...`: 背景で起こした launcher と、
+    Agent の子に書かせる報告のファイル・指揮者が背景で流すコマンドの終了コードのファイルの終わりを、
     どれか 1 つが終わるまで、最大 --seconds 秒（渡さなければ default_wait_seconds の値。対話の Claude Code のセッションでは 1800、ほかは既定 170）待つ。launcher の out は record.json が JSON として読めたら（書き終えたら）、
     --file は在って空でなく、5 秒書き足されていなければ終わりと見る。どれかが終わればすぐ 1 行の JSON を出して終了コード 0
     （done は真。finished に終わったもの、pending に待っているもの。終わった launcher が 1 つ目にあれば、その status・problems・out も上に出す）。
-    どれも終わらないまま上限に来たら、done が偽の 1 行を出して終了コード 3（まだ動いているか、記録を書けずに止まった。止まったかは launcher の pid で見る）。
-    起動を拒んだ launcher も、--out があれば status rejected の記録を書くので、すぐ終わりを返す（Parser.error）。記録が無いまま止まるのは、
-    --out を渡さない・もう在る（拒んだ記録だけなら、次の起動が消してから進む）・作れない拒みと、
-    KILL・予期しない例外で止まった launcher（拒んだ記録だけの --out に -h を付けた打ち直しも、記録を消して残さない。clear_rejected）。拒んだ記録だけの --out を片付けられない拒みは、新しい記録を書かず、前の拒みの記録を返す。
+    どれも終わらないまま上限に来たら、done が偽の 1 行を出して終了コード 3（まだ動いているか、--pid を渡さなかった書き手が書かずに止まった）。
+    --pid は、待つ対象（同じ呼び出しで渡した out か --file。道筋は os.path.abspath でそろえて比べる）と、それを書くプロセス
+    （launcher、または指揮者が背景で起こしたコマンドの外側の bash）の pid を 10 進で書いたファイル（前後の空白・改行は許す）を組で受け、
+    くり返せる。待つ対象に無い道筋、同じ対象への 2 回目、読めない pid のファイル、正の整数でない中身は、待たずに引数の誤り（終了コード 2）。
+    回ごとに、今までどおり対象を読み、終わりの形でない対象のうち --pid が在るものは、書き手が終わっている（writer_gone）と見た後で
+    もう一度読む（書いてから終わった書き手を失われたと数えないため）。そこで out は record.json が JSON として読めれば今までどおりの終わり、
+    --file は在って空でなければ、5 秒たっていなくても終わり（書き手がもう居ないので、書き足されない）。どちらでもなければ、その対象は
+    失われた（もう書かれない）と見て、finished に status lost と problems（pid と、何が書かれなかったかの 1 文）で入れ、ほかの終わりと
+    同じく done が真の 1 行・終了コード 0 で返す。record.json は書かない（待ちは記録の書き手でない）。
+    「もう書かれない」形と、それぞれの閉じ方:
+    - launcher が起動を拒み、--out に rejected の記録を書いた: 記録が在るので、今までどおりすぐ終わり（Parser.error）。
+    - launcher が起動を拒み、記録を書けなかった（--out がもう在る・作れない、拒んだ記録だけの --out を片付けられない、その --out に -h を
+      付けた打ち直し）: --pid で閉じる（launcher が終われば lost。もう在る --out に読める前の記録が在れば、今までどおりそれを返す）。
+    - launcher が起きなかった・--out を作る前に止まった（python が無い、起こしてすぐの KILL）: --pid で閉じる（--out の中の印では、
+      まだ起きていないのと見分けられないので、呼ぶ側が起こすときに得る pid で見る）。
+    - launcher が --out を作った後、記録を書かずに止まった（KILL・OOM・予期しない例外・親のコマンドの時間切れ・記録の書き込みの失敗）:
+      --pid で閉じる。
+    - 待ちに渡した out が、launcher の --out と違う: --pid で閉じる（launcher が終われば lost）。
+    - --file の書き手が pid を持つプロセス（指揮者が背景で流すコマンドの外側の bash）で、書かずに・空のまま止まった: --pid で閉じる。
+    - launcher は生きているが進んでいない（子の時間切れを待つ間、Codex の入れ直しを待つ間、STOP で止められた）: 閉じない。記録はまだ
+      書かれうり、動いているのと見分けられない。上限まで待つ。
+    - --file の書き手が Agent の子（OS のプロセスとして launch.py から見えない）で、書かずに終わった・別の場所に書いた: 閉じない。
+      Agent の子の終わりは Claude Code の終わりの知らせでしか分からない。上限まで待つ。
+    - --file が書き足され続ける: もう書かれない形でない。今までどおり 5 秒書き足されなくなるまで待つ。
+    - --pid を渡さない対象: 閉じない（今までどおり上限まで待つ）。
+    - pid が別のプロセスに使い回された: 見分けない（そのプロセスが生きていれば、上限まで待つ側に倒れる）。Linux の外では、ゾンビ
+      （終わったが親が刈っていない書き手）を生きていると数え、同じく上限まで待つ。
+    - 待ち自身が止められた（Bash の timeout など）: 今までどおり 1 行の JSON が出ない。
+    --pid の待つ対象は os.path.abspath でそろえるだけで symlink を解かないので、同じ対象を、symlink の下の作業ディレクトリからの相対と、
+    symlink を通る絶対で書き分けると、別の道筋と見て引数の誤りにする（黙って待たない）。
     待つ側（指揮者）が、確かめる間隔を自分で決めて短い待ちのループを書かないための手段（確かめるたびに会話の全部を読み直す。
     1 つしか待てなかった 0.35.4 では、launcher の子と Agent の子を同時に待つ場面で、指揮者が自分のループに戻った）。
     既定が 2 つなのは、Claude Code の指揮者がどちらのときも、Bash の timeout に 180000 を渡し --seconds を渡さない 1 つの手順で呼ぶため。
@@ -2358,36 +2405,71 @@ def wait_main(argv: list[str]) -> int:
     Codex・Grok の子からは command が CLAUDE_CODE_SESSION_ATTENDED を外すので、子のその値は親の値にならない。対話のセッションの Bash から起こした claude -p は、
     CLAUDE_CODE_SESSION_ATTENDED の 1 を受け継いでも 0 に上書きする（2.1.333 で見た）。
     守らない範囲: Claude Code がこの変数を渡さなくなれば、対話のセッションでも 170 秒に戻る（空振りが戻るだけで、待ちは壊れない）。
-    対話のセッションで、launcher が記録を書かずに止まったことは、上限の 1800 秒が過ぎて done が偽の 1 行が返るまで分からない。
+    対話のセッションで、--pid を渡さなかった対象の書き手が書かずに止まったことは、上限の 1800 秒が過ぎて done が偽の 1 行が返るまで分からない。
     変数が 1 なのに前景の Bash が背景に回らない、ほかの環境では、Bash の timeout で止められ、1 行の JSON が出ない。
-    record.json は 1 回の書き込みで書くので、書きかけ（JSON として読めない）は、まだ終わっていないと見る。"""
+    record.json は 1 回の書き込みで書くので、書きかけ（JSON として読めない）は、まだ終わっていないと見る（書き手が終わっていれば lost）。"""
     ap = argparse.ArgumentParser(prog="launch.py --wait")
     ap.add_argument("out", type=Path, nargs="*")
     ap.add_argument("--file", type=Path, action="append", default=[])
+    ap.add_argument("--pid", nargs=2, action="append", default=[], metavar=("TARGET", "PID_FILE"),
+                    help="待つ対象（渡した out か --file）と、それを書くプロセスの pid を書いたファイル。くり返せる。"
+                         "書き手が終わったのに対象が終わりの形でなければ、上限を待たずに status lost で返す")
     ap.add_argument("--seconds", type=float, default=None,
                     help=f"待つ上限（既定 {WAIT_SECONDS_UNATTENDED} 秒。対話の Claude Code のセッション〔{WAIT_ATTENDED_VARIABLE}=1〕では "
                          f"{WAIT_SECONDS_ATTENDED} 秒。ただし {WAIT_NO_BACKGROUND_VARIABLE} が立てば {WAIT_SECONDS_UNATTENDED} 秒）")
     a = ap.parse_args(argv)
     if not a.out and not a.file:
         ap.error("待つ launcher の out か --file を 1 つ以上渡す")
+    targets = [("out", o) for o in a.out] + [("file", f) for f in a.file]
+    known = {os.path.abspath(x) for _, x in targets}
+    pids = {}
+    for target, pid_file in a.pid:
+        key = os.path.abspath(target)
+        if key not in known:
+            ap.error(f"--pid の待つ対象 {target} が、渡した out・--file のどれでもない")
+        if key in pids:
+            ap.error(f"--pid を同じ待つ対象 {target} に 2 回渡した")
+        try:
+            text = Path(pid_file).read_text(encoding="utf-8").strip()
+        except (OSError, ValueError) as e:
+            ap.error(f"--pid の pid のファイル {pid_file} を読めない: {e!r}")
+        if not (text.isascii() and text.isdigit() and int(text) > 0):
+            ap.error(f"--pid の pid のファイル {pid_file} の中身が正の整数でない: {text[:40]!r}")
+        pids[key] = int(text)
     seconds = default_wait_seconds(os.environ) if a.seconds is None else a.seconds
     deadline = time.monotonic() + max(seconds, 0)
 
+    def read(kind, x, settled):
+        """終わりの形なら finished の 1 行、でなければ None と、終わりでない理由（lost の文に使う）。"""
+        if kind == "out":
+            try:
+                r = obj(json.loads((x / "record.json").read_text(encoding="utf-8")))
+            except FileNotFoundError:
+                return None, "record.json が無い（記録を書かずに止まった）"
+            except OSError as e:
+                return None, f"record.json を読めない（{e.strerror or e!r}）"
+            except ValueError:
+                return None, "record.json が JSON として読めない（書きかけのまま止まった）"
+            return {"out": str(x), "status": r.get("status"), "problems": list(r.get("problems") or [])[:5]}, ""
+        try:
+            st = x.stat()
+        except OSError:
+            return None, "ファイルが無い（書かずに終わった）"
+        if st.st_size > 0 and (settled or time.time() - st.st_mtime >= 5):
+            return {"file": str(x)}, ""
+        return None, "ファイルが空のまま（書かずに終わった）"
+
     def finished():
         got = []
-        for o in a.out:
-            try:
-                r = obj(json.loads((o / "record.json").read_text(encoding="utf-8")))
-            except (OSError, ValueError):
-                continue
-            got.append({"out": str(o), "status": r.get("status"), "problems": list(r.get("problems") or [])[:5]})
-        for f in a.file:
-            try:
-                st = f.stat()
-            except OSError:
-                continue
-            if st.st_size > 0 and time.time() - st.st_mtime >= 5:
-                got.append({"file": str(f)})
+        for kind, x in targets:
+            g, _ = read(kind, x, False)
+            pid = pids.get(os.path.abspath(x))
+            if g is None and pid is not None and writer_gone(pid):
+                g, why = read(kind, x, True)
+                if g is None:
+                    g = {kind: str(x), "status": "lost", "problems": [f"書き手（pid {pid}）は終わったが、{why}"]}
+            if g is not None:
+                got.append(g)
         return got
 
     while True:
@@ -2422,6 +2504,7 @@ class Parser(argparse.ArgumentParser):
           （作れた親は残る。消せなければ、それも出す）。
         - 拒んだ記録だけの --out を片付けられない（clear_rejected）。前の拒みの記録が残り、--wait はそれを返す。
         ほかに、KILL や、OSError でない予期しない例外（--out を作った後の OSError も）で止まった launcher は、記録を書かない。
+        記録を書かずに終わった launcher は、待つ側が --wait に launcher の pid を渡していれば、--wait が lost ですぐ返す（wait_main）。
         担当を取れない書く子・起動の前の準備ができない起動は、ここを通らず、unavailable・failed の記録を書く。"""
         if self.out is not None and not os.path.lexists(self.out):
             made = None
@@ -2451,7 +2534,8 @@ def clear_rejected(out: Path) -> str:
     守らない範囲: 打ち直しを起こしたのと同じ呼び出しで --wait を続けて呼ぶ並び（`launch.py … & launch.py --wait …`）では、--wait が、
     この関数が消す前の古い拒みの記録を読んで返すことがある。待つ側は、--wait を別の呼び出しで呼ぶ（delegate の拒みの箇条）。
     拒んだ記録だけの --out に -h を付けて打ち直すと、この関数が記録を消してから使い方を出して終了コード 0 で終わり、記録は残らない
-    （--wait は上限まで待つ。delegate の「--wait が終わりを返さず」の手順 2 に当たる）。"""
+    （--wait は、launcher の pid を渡していれば lost を返し、渡していなければ上限まで待つ。delegate の「--wait が終わりを返さず」の
+    手順 2 に当たる）。"""
     f = out / "record.json"
     try:
         if (out.is_symlink() or not out.is_dir() or [x.name for x in out.iterdir()] != ["record.json"] or f.is_symlink()
