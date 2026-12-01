@@ -875,7 +875,10 @@ def secret_denies(keep: list[Path], env: dict, targets: list[Path] | None = None
     codex 本体を実行できなかった（0.163.0、Linux）。そこで、あるものだけを symlink を解いた行き先で書き、入れ子は書かず、
     keep（codex 本体・Git の設定・対象）を含む置き場は、起動の時点の中身を 1 つずつ見て、keep を含まないものだけを拒む（再帰）。
     keep と在る Git の全体の設定のファイルを含まない drvfs のマウント（drvfs_denies）は丸ごと拒み、その中に入る拒否はマウントに畳む。
-    それらを含むマウントは拒まない（Claude Code の子と違い、拒んでから戻す形を作れなかった。理由は drvfs_denies の守らない範囲）。"""
+    それらを含むマウントは拒まない（Claude Code の子と違い、拒んでから戻す形を作れなかった。理由は drvfs_denies の守らない範囲）。
+    守らない範囲: keep に在らない道筋が入ると（在らない対象など）、それを含む置き場は丸ごとでなく起動の時点の中身ごとの拒否になる。
+    keep の実の道筋が拒む置き場そのものだと、その置き場を拒まない（Grok の子の keep の bin・Git の設定は、Codex の子と違い、
+    symlink の行き先が置き場の根かを見ない）。"""
     # 子の git が読む全体の設定のファイル（在るものだけ）を含むマウントも拒まない。keep には足さない（マウントの判定だけ）
     needed = [*keep, *(f for f in git_config_files(env) if f.is_file())]
     # 行き先と、symlink の節点（親を解き、最後の名前は解かない形。比べる置き場は解いた形なので、ホームが symlink の下でも
@@ -1343,15 +1346,16 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
                     return [], env, f"対象と {d} が重なる。Grok の read-only の sandbox はそこへの書き込みを止めないので、読み取り専用にできない"
             if not os.environ.get("HOME") or Path.home().resolve() == Path("/"):
                 return [], env, "HOME が無いか / を指すので、読み取り専用の Grok の子に認証情報の置き場を拒めない"
-            # 読みは、読み取り専用の Codex の子と同じ一覧を secret_denies で拒む（#43）。~/.config・~/.grok を丸ごと拒むと Grok が起動しない
-            # （「Not signed in」、bwrap の execvp の Permission denied。1.0.89）ので、Grok 本体・その bin・Git の設定・専用ログインの
+            # 読みは、読み取り専用の Codex の子と同じ一覧を secret_denies で拒む（#43）。Grok 本体・専用ログインの auth.json を含む ~/.config・~/.grok を
+            # 丸ごと拒むと Grok が起動しない（「Not signed in」、bwrap の execvp の Permission denied。1.0.89）ので、Grok 本体・その bin・Git の設定・専用ログインの
             # auth.json・対象を含む置き場は中を 1 つずつ拒む。子は Grok 自身が読む専用ログインの auth.json を読める（sandbox はプロセス全体に掛かる）
             git_dir, why = grok_git_dir(a.cwd)
             if why:
                 return [], env, why
             # Grok の bin（既定の ~/.grok/bin と、移した GROK_HOME の bin。#114）と Git の設定（~/.config/git）は、ディレクトリとして在るときだけ
             # 残す（symlink の先がディレクトリでもよい。在らない道筋を残すと、それを含む置き場を丸ごと拒まず、起動の時点の中身を 1 つずつ
-            # 拒む形になり、起動の後にできたファイルを子が読める）
+            # 拒む形になり、起動の後にできたファイルを子が読める）。~/.config を丸ごと拒んだ子の git は、~/.config/git の attributes・ignore に
+            # 届かない警告を出し、終了コードは変えない（Grok の実物の子で見た）
             dirs = [Path.home() / ".grok" / "bin", *(p / "bin" for name, _, p in moved_secrets(os.environ, READ_ONLY_SCOPES) if name == "GROK_HOME"),
                     Path.home() / ".config" / "git"]
             keep = [Path(os.path.realpath(shutil.which("grok"))), *(d for d in dirs if d.is_dir()),

@@ -7050,7 +7050,8 @@ launch.claude_reads = claude_reads
     def test_a_codex_read_only_child_denies_the_whole_config_dir_when_it_has_no_git_place(self):
         """~/.config/git が無い偽のホーム（~/.config を含む残すものがほかに無い）で、読み取り専用の Codex の子は ~/.config そのものを
         拒む（在らない ~/.config/git を残すものに数えると、~/.config を中身ごとに拒み、起動の後にできた名前を子が読める）。
-        ~/.config/git が在る形では今までどおり、~/.config は中身ごとに拒み、~/.config/git は拒まない。"""
+        ~/.config/git が在る形では今までどおり、~/.config は中身ごとに拒み、~/.config/git は拒まない。
+        見るのは「無い」と「ディレクトリとして在る」の 2 つで、ファイル・行き先の無い symlink の ~/.config/git は見ない。"""
         home = self.home = self.home.resolve()
         (home / ".config" / "gh").mkdir(parents=True)
         rc, rec = self.run_launch("codex")
