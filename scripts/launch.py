@@ -2519,7 +2519,8 @@ class Parser(argparse.ArgumentParser):
           （作れた親は残る。消せなければ、それも出す）。
         - 拒んだ記録だけの --out を片付けられない（clear_rejected）。前の拒みの記録が残り、--wait はそれを返す。
         ほかに、KILL や、OSError でない予期しない例外（--out を作った後の OSError も）で止まった launcher は、記録を書かない。
-        記録を書かずに終わった launcher は、待つ側が --wait に launcher の pid を渡していれば、--wait が lost ですぐ返す（wait_main）。
+        記録を書かずに終わった launcher は、待つ側が --wait に launcher の pid を渡していれば、--wait がすぐ返す（wait_main。--out に
+        読める記録が無ければ lost、もう在る --out に前の起動の読める記録が在れば、その記録）。
         担当を取れない書く子・起動の前の準備ができない起動は、ここを通らず、unavailable・failed の記録を書く。"""
         if self.out is not None and not os.path.lexists(self.out):
             made = None
