@@ -6837,7 +6837,8 @@ launch.claude_reads = claude_reads
                 self.assertEqual(bool(row.none.strip()), not row.moves, f"{row.place} の行の変数の並びと、無い理由が食い違う: {row}")
 
     # 置き場ごとの、動かす変数の (名前, 値の下の道筋, 列か)。launcher の表 SECRETS と同じであることを見る（表から変数を落とす・名前を
-    # 変える・道筋を変えると落ちる。表から回すテストは、表に残った変数しか見ない）。出典は表 A の調査（#114）
+    # 変える・道筋を変えると落ちる。表から回すテストは、表に残った変数しか見ない）。載せるのは、道具の公式の文書かソースで、その置き場を
+    # 動かすと確かめた変数（確かめていない変数を足さない）
     MOVED_BY_PLACE = {
         ".config": [("XDG_CONFIG_HOME", "", False), ("GH_CONFIG_DIR", "", False), ("CLOUDSDK_CONFIG", "", False),
                     ("GOOGLE_APPLICATION_CREDENTIALS", "", False)],
@@ -6863,11 +6864,14 @@ launch.claude_reads = claude_reads
         """表（SECRETS）の置き場ごとの変数（名前・値の下の道筋・列か）が、テストの側に固定した一覧 MOVED_BY_PLACE と同じ（#114）。
         表から変数を落とす・名前を変える・道筋を変えると落ちる（表から回すテストは、表に残った変数しか見ないので落ちない）。"""
         got = {row.place: [(m.name, m.under, m.many) for m in row.moves] for row in load_launch().SECRETS}
-        self.assertEqual(got, self.MOVED_BY_PLACE, "表の置き場ごとの変数が、固定した一覧と違う")
+        self.assertEqual(sorted(got), sorted(self.MOVED_BY_PLACE), "表の置き場の並びが、固定した一覧と違う")
+        for place, want in self.MOVED_BY_PLACE.items():
+            with self.subTest(place=place):
+                self.assertEqual(got[place], want, f"表の {place} の行の変数が、固定した一覧と違う")
 
     def test_moved_secrets_follows_the_shape_of_each_value(self):
         """moved_secrets（#114）: KUBECONFIG の列は全部の要素（空の要素は飛ばし、相対の要素は先を出さない）、値の下の道筋の変数は
-        その道筋だけ（値そのものは出さない）、空の値・相対の値（~ で始まる値も。launcher の作業ディレクトリに同じ名前が在っても）・
+        その道筋だけ（値そのものは出さない）、空の値・相対の値（~名前 で始まる値も。launcher の作業ディレクトリに同じ名前が在っても）・
         無い先は何も出さない。~ か ~/ で始まる値は、launcher の家に展開した先を出す（gpg は家に展開し、kubectl は字面のまま開いたので、
         どちらの解き方でも拒む側に倒す。~名前 は展開しない）。symlink の先は綴りと実の道筋の両方で、行き先の無い symlink は綴りだけ。
         印付きの行（NuGet.Config）は印のあるときだけ。書く子の範囲には、読み取り専用の子にだけ拒む行の変数（CARGO_HOME）の先を出さない。"""
@@ -6881,6 +6885,12 @@ launch.claude_reads = claude_reads
         patched = mock.patch.dict(os.environ, {"HOME": str(home)})
         patched.start()
         self.addCleanup(patched.stop)
+        # ~名前 は、在る利用者の名前で見る（在らない名前は expanduser が値を変えず、展開を無条件にしても通った）。~root が在る絶対の
+        # 道筋に展開されなければ、自分の名前（passwd の家に展開される。付け替えた HOME ではない）
+        import pwd
+        named = next((f"~{n}" for n in ("root", pwd.getpwuid(os.getuid()).pw_name)
+                      if os.path.isabs(os.path.expanduser(f"~{n}")) and os.path.lexists(os.path.expanduser(f"~{n}"))), None)
+        self.assertIsNotNone(named, "~root も ~自分の名前 も、在る絶対の道筋に展開されない（~名前 を見られない）")
         a, b = t / "kube" / "a", t / "kube" / "b"
         data, gpg, link = t / "data", t / "gpg", t / "gpg-link"
         for f in (a, b, data / "keyrings" / "k", t / "cargo" / "credentials.toml"):
@@ -6903,7 +6913,7 @@ launch.claude_reads = claude_reads
                  ("空の値", {"GNUPGHOME": ""}, []), ("相対の値", {"GNUPGHOME": "gpg"}, []),
                  ("~/ で始まる値", {"GNUPGHOME": "~/gpg"}, [home / "gpg"]), ("~ だけの値", {"GNUPGHOME": "~"}, [home]),
                  ("~/ で始まる KUBECONFIG の要素", {"KUBECONFIG": f"~/kube-h{sep}{a}"}, [home / "kube-h", a]),
-                 ("~名前 で始まる値", {"GNUPGHOME": "~nobody-bb-writ/gpg"}, []), ("~/ で始まる無い先", {"GNUPGHOME": "~/none"}, []),
+                 ("~名前 で始まる値", {"GNUPGHOME": named}, []), ("~/ で始まる無い先", {"GNUPGHOME": "~/none"}, []),
                  ("無い先", {"GNUPGHOME": str(t / "none")}, []), ("symlink の先", {"GNUPGHOME": str(link)}, [link, gpg]),
                  ("行き先の無い symlink", {"GNUPGHOME": str(t / "dangling")}, [t / "dangling"]),
                  ("印のある NuGet.Config", {"DOTNET_CLI_HOME": str(nuget["marked"].parents[2])}, [nuget["marked"]]),
@@ -7014,7 +7024,8 @@ launch.claude_reads = claude_reads
     def test_moved_places_reach_the_read_only_children(self):
         """読み取り専用の子の起動（#114）: 表の変数が移した先を、Claude Code の子の denyRead と Codex・Grok の子の deny に渡す。対象が移した先
         そのものなら、Claude Code の子は、対象が認証情報の置き場そのもののときと同じく起動しない。移した GROK_HOME の下に Grok の本体が
-        在るときは、既定の ~/.grok/bin と同じく $GROK_HOME/bin を残し、中の auth.json を拒む（Grok の子は /tmp の外の書ける場所が要る）。"""
+        在るときは、既定の ~/.grok/bin と同じく $GROK_HOME/bin を残し、中の auth.json を拒む。bin の無い、移した GROK_HOME は丸ごと拒む
+        （Grok の子は /tmp の外の書ける場所が要る）。"""
         t = Path(self.tmp.name).resolve()
         gpg = t / "gpg"
         gpg.mkdir()
@@ -7034,6 +7045,14 @@ launch.claude_reads = claude_reads
                 self.assertIn(str(place), denied, f"移した先 {place} が、読み取り専用の Grok の子の deny に無い")
             for kept in (moved / "bin", moved / "bin" / "helper"):
                 self.assertNotIn(str(kept), denied, f"移した GROK_HOME の bin の {kept.name} を拒んでいる")
+        with self.subTest("Grok（bin の無い、移した GROK_HOME）"):
+            bare = t / "grokhome-without-bin"
+            bare.mkdir()
+            (bare / "auth.json").write_text("{}")
+            rc, rec = self.run_launch("grok", cwd=self.grok_target(), env_extra={"GROK_HOME": str(bare)})
+            self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+            self.assertIn(str(bare), self.denied_by("grok"),
+                          "bin の無い、移した GROK_HOME が、丸ごと deny に無い（中身を 1 つずつ拒むと、起動の後にできたファイルを読める）")
         rc, rec = self.run_launch("claude", env_extra={"GNUPGHOME": str(gpg)})
         self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
         self.assertIn(str(gpg), self.claude_fs()["denyRead"], "移した先が、読み取り専用の Claude Code の子の denyRead に無い")
