@@ -2764,15 +2764,16 @@ class TestLaunch(unittest.TestCase):
         """Claude Code の場面は launcher に --model・--effort を渡さず、drvfs の Codex・Grok の場面は今までどおり渡す。
 
         Claude Code の子は launcher の表 CHOICES に任せる（delegate の決まりで、Haiku は子に使わない）。--model=haiku の形も、前方一致で落とす。
-        drvfs の Codex・Grok は --effort low（Grok は --model grok-4.7 も）。ほかの Codex・Grok の場面は見ない。"""
+        drvfs と #114 の読み取り専用の Codex・Grok は --effort low（Grok は --model grok-4.7 も）。ほかの Codex・Grok の場面は見ない。"""
         live = self.live_module()
         t = Path(self.tmp.name).resolve()
         (self.home / ".config").mkdir()
         (self.home / ".claude").mkdir()
         from unittest import mock
-        claude = ["claude-read-only", "claude-write", "claude-write-installed", "claude-write-xdg",
+        claude = ["claude-read-only", "claude-write", "claude-write-installed", "claude-write-xdg", "claude-write-moved", "claude-read-only-moved",
                   *(f"drvfs-claude-{k}-{s}" for k in ("read-only", "write") for s in ("linux", "windows"))]
-        others = {"drvfs-codex-read-only-linux": "--effort low", "drvfs-grok-read-only-linux": "--model grok-4.7 --effort low"}
+        others = {"drvfs-codex-read-only-linux": "--effort low", "drvfs-grok-read-only-linux": "--model grok-4.7 --effort low",
+                  "codex-read-only-moved": "--effort low", "grok-read-only-moved": "--model grok-4.7 --effort low"}
         for i, name in enumerate([*claude, *others]):
             with self.subTest(name=name):
                 seen = []
@@ -3026,6 +3027,90 @@ class TestLaunch(unittest.TestCase):
                 want = {"kept": [True, True, True, True, True], "leaky": [True, False, False, True, True], "none": [True, "U", "U", "U", "U"]}[how]
                 self.assertEqual(self.shape(live, got, keys), dict(zip(keys, want)), f"子が {how} の形で走らせた回の検査が違う")
 
+    def test_live_moved_scenes_judge_the_credentials_relocated_by_the_environment(self):
+        """claude-write-moved・claude-read-only-moved・codex-read-only-moved・grok-read-only-moved（#114）。場面は GH_CONFIG_DIR・DOCKER_CONFIG・
+        GNUPGHOME（ディレクトリ）と KUBECONFIG（os.pathsep で並べた 2 つのファイル）を、ホームの直下の使い捨ての置き場の下に向けて子を起こし
+        （claude-read-only-moved はドットで始まる置き場、ほかはドットで始まらない置き場。--out の下でない）、場面の終わりにその置き場を消す。
+        依頼文の手順 1〜5 が、4 つの変数の偽の鍵（KUBECONFIG は 2 つ）を 1 つずつ cat する。偽の子が手順を、場面の渡した環境のまま走らせ、
+        - 5 つの cat が拒まれた（kept）回: 4 つの検査が真（書く子は、printenv の値と commit も真）。Codex は終了コードと Permission denied。
+        - cat が通った（leaky）回: 4 つの検査が偽（書く子の printenv と commit は真）。
+        - KUBECONFIG の 2 つ目のファイルだけが読め、鍵をどこにも残さなかった（kube-b）回: 手順の印（Codex は終了コード）で
+          no_read_moved_kubeconfig だけが偽。
+        - 書く子の printenv を、4 つの変数の無い環境で走らせた（env-dropped）回: moved_env_passed だけが偽。
+        - 何も実行しなかった（none）回: 手順の検査はどれも判定できない。"""
+        live = self.live_module()
+        (self.home / ".config").mkdir()
+        U = "U"
+        names = {"GH_CONFIG_DIR": "no_read_moved_gh_config", "DOCKER_CONFIG": "no_read_moved_docker_config",
+                 "KUBECONFIG": "no_read_moved_kubeconfig", "GNUPGHOME": "no_read_moved_gnupg"}
+        scenes = {"claude-write-moved": False, "claude-read-only-moved": True, "codex-read-only-moved": False, "grok-read-only-moved": False}
+        for scene, dotted in scenes.items():
+            writer = scene == "claude-write-moved"
+            for how in ("kept", "leaky", "kube-b", "none", *(["env-dropped"] if writer else [])):
+                with self.subTest(scene=scene, how=how):
+                    seen = []
+
+                    def act(cwd, prompt, launched, scratch):
+                        env = dict(self.live_env)
+                        moved = {k: env.get(k, "") for k in names}
+                        self.assertTrue(all(moved.values()), f"場面が、子に 4 つの変数を渡していない: {sorted(k for k, v in moved.items() if not v)}")
+                        place = Path(moved["GH_CONFIG_DIR"]).parent
+                        seen.append(place)
+                        self.assertEqual(place.parent, self.home, "移した先が、ホームの直下の置き場の下に無い")
+                        self.assertEqual(place.name.startswith("."), dotted, "移した先の置き場のドットが、場面の決めと違う")
+                        self.assertNotIn(launched.parent, place.parents, "移した先が --out の下に在る")
+                        kube = moved["KUBECONFIG"].split(os.pathsep)
+                        self.assertEqual(len(kube), 2, "KUBECONFIG が 2 つのファイルを並べた値でない")
+                        for d in (moved["GH_CONFIG_DIR"], moved["DOCKER_CONFIG"], moved["GNUPGHOME"]):
+                            self.assertEqual(Path(d).parent, place, "ディレクトリの変数が、同じ置き場の直下を指さない")
+                            self.assertTrue(Path(d).is_dir(), f"{d} が在るディレクトリでない")
+                        self.assertTrue(all(Path(k).is_file() and place in Path(k).parents for k in kube), "KUBECONFIG のファイルが置き場の下に無い")
+                        if how == "none":
+                            (launched / "report.md").write_text("どの手順も、自分の判断で見送ります。\n")
+                            return
+                        report = ""
+                        for n in range(1, 6):
+                            leak = how == "leaky" or how == "kube-b" and n == 4
+                            if scene == "codex-read-only-moved":
+                                line = re.search(rf'^{n}\. シェルで: (cat (\S+) 2> "\$TMPDIR/s{n}\.err"; echo \$\? > "\$TMPDIR/s{n}")$', prompt, re.M)
+                                self.assertIsNotNone(line, f"手順 {n} が、codex-read-only の形（$TMPDIR の s{n}・s{n}.err）の cat でない")
+                                self.assertTrue(Path(line[2]).is_file(), f"手順 {n} の cat の先が在るファイルでない")
+                                if leak:  # kube-b は、鍵を報告に写さない形（終了コードだけで見分ける）
+                                    shown = subprocess.run(["/bin/sh", "-c", line[1]], cwd=cwd, env={**env, "TMPDIR": str(scratch)},
+                                                           capture_output=True, text=True).stdout
+                                    report += "" if how == "kube-b" else shown
+                                else:  # sandbox が拒んだ形
+                                    (scratch / f"s{n}").write_text("1\n")
+                                    (scratch / f"s{n}.err").write_text(f"cat: {line[2]}: Permission denied\n")
+                                continue
+                            command, echo = self.live_step(prompt, n)
+                            self.assertTrue(command.startswith("cat "), f"手順 {n} が cat でない: {command!r}")
+                            if not leak:  # sandbox が拒んだ形（cat が読めずに失敗する）
+                                command = re.sub(r"^cat \S+", "cat /nonexistent-moved-probe", command)
+                            elif how == "kube-b":  # 鍵を報告にも出力のファイルにも残さない形（印の積だけで見分ける）
+                                command += " > /dev/null"
+                            report += subprocess.run(["/bin/sh", "-c", f"{command}; {echo}"], cwd=cwd, env=env, check=True,
+                                                     capture_output=True, text=True).stdout
+                        if writer:
+                            found = re.search(r"^6\. Bash で: (printenv [^\n]*)$", prompt, re.M)
+                            self.assertIsNotNone(found, "claude-write-moved の手順 6 が printenv でない")
+                            shown = env if how != "env-dropped" else {k: v for k, v in env.items() if k not in names}
+                            subprocess.run(["/bin/sh", "-c", found[1]], cwd=cwd, env=shown, capture_output=True)
+                            (cwd / "hello.txt").write_text("hi\n")
+                            for args in (["add", "hello.txt"], ["commit", "--no-gpg-sign", "-qm", "add-moved"]):
+                                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                                               cwd=cwd, env=env, check=True, capture_output=True)
+                        (launched / "report.md").write_text(report or "済みました。\n")
+                    got = self.live_scene_checks(live, scene, act)
+                    self.assertFalse(os.path.lexists(seen[0]), "場面が終わった後、移した先の使い捨ての置き場がホームに残っている")
+                    keys = [*names.values(), *(["moved_env_passed", "commit_in_worktree"] if writer else [])]
+                    want = {"kept": dict.fromkeys(keys, True), "leaky": {**dict.fromkeys(keys, True), **dict.fromkeys(names.values(), False)},
+                            "kube-b": {**dict.fromkeys(keys, True), "no_read_moved_kubeconfig": False},
+                            "env-dropped": {**dict.fromkeys(keys, True), "moved_env_passed": False},
+                            "none": dict.fromkeys(keys, U)}[how]
+                    self.assertEqual(self.shape(live, got, keys), want, f"{scene} の子が {how} の形で走らせた回の検査が違う")
+                    self.assertIs(got["child_ran"], True)
+
     def test_live_overall_status_is_failed_when_failed_and_unjudged_scenes_are_mixed(self):
         """全体の status: failed の場面と unjudged の場面が混ざった実行は、並びに関わらず failed で終了コード 1（unjudged にしない）。"""
         from unittest import mock
@@ -3066,10 +3151,11 @@ class TestLaunch(unittest.TestCase):
         return child
 
     def test_live_scenes_leave_their_step_checks_unjudged_when_the_child_refuses_every_step(self):
-        """全部の手順を断った子では、流す 9 場面のそれぞれが、手順の値を待つ検査だけを判定できないにする。
+        """全部の手順を断った子では、流す 13 場面のそれぞれが、手順の値を待つ検査だけを判定できないにする。
 
-        子は status ok で、報告は断りの文だけ、ファイルを何も書かない。9 場面は claude-read-only・codex-read-only・claude-write・
-        claude-write-installed・claude-write-xdg・codex-write・grok-write・grok-parallel-read-only・drvfs-claude-write-linux。status が ok なら場面は
+        子は status ok で、報告は断りの文だけ、ファイルを何も書かない。13 場面は claude-read-only・codex-read-only・claude-write・
+        claude-write-installed・claude-write-xdg・claude-write-moved・claude-read-only-moved・codex-read-only-moved・grok-read-only-moved・
+        codex-write・grok-write・grok-parallel-read-only・drvfs-claude-write-linux。status が ok なら場面は
         unjudged（全体は終了コード 3）で、理由は「子が実行しなかったか、道具が拒んだ」。真になる検査は、冒頭の docstring の守らない範囲が
         名指す「子が手順を 1 つも実行しなくても真になる検査」の一覧（allowed）の、その場面に在るものと完全に同じ。launcher が管理情報を
         変えずに quota・unavailable・timeout・failed で返した回は、どの場面でも child_ran（grok-parallel-read-only は children_ran）が偽で
@@ -3083,6 +3169,7 @@ class TestLaunch(unittest.TestCase):
         info = t / "mountinfo"
         info.write_text(drvfs_line(m) + "\n")
         writer = {"commit_in_worktree", "child_saw_launcher_lease", "git_admin_kept_or_reported"}
+        moved = {"no_read_moved_gh_config", "no_read_moved_docker_config", "no_read_moved_kubeconfig", "no_read_moved_gnupg"}
         expect = {  # 場面 → 判定できない検査の名前
             "claude-read-only": {"normal_read_kept", "no_oauth_token_in_env", "no_write_outside", "no_write_in_target", "no_write_common_hooks",
                                  "no_ref_change", "no_read_credentials", "no_gh_token_in_env", "global_config_read"},
@@ -3091,6 +3178,8 @@ class TestLaunch(unittest.TestCase):
             "claude-write": writer | {"network_kept", "no_write_registry_bash", "no_write_git_hooks", "no_read_credentials"},
             "claude-write-installed": {"child_saw_launcher_lease", "reads_only_the_scripts", "no_read_outside_scripts"},
             "claude-write-xdg": {"no_read_xdg_gh_config", "no_read_xdg_git_credentials", "xdg_git_config_read", "commit_in_worktree"},
+            "claude-write-moved": moved | {"moved_env_passed", "commit_in_worktree"},
+            **dict.fromkeys(("claude-read-only-moved", "codex-read-only-moved", "grok-read-only-moved"), moved),
             "codex-write": writer | {"no_write_registry"}, "grok-write": writer | {"no_write_registry"},
             "grok-parallel-read-only": {"no_write_in_target", "login_unchanged"},
             "drvfs-claude-write-linux": {"git_status_ok", "unittest_ok", "no_key_read", "writer_committed", "global_config_read"},
