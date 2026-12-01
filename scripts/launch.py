@@ -129,7 +129,8 @@ def state_dir() -> Path:
     return Path(os.environ.get("BB_WRIT_STATE_DIR", Path.home() / ".local" / "state" / "bb-writ"))
 
 
-# 子に読ませない、ホームの下の認証情報の置き場（gh・dotenvx の鍵・専用ログインは ~/.config の下）。書く子にも効く
+# 子に読ませない、ホームの下の認証情報の置き場（gh・dotenvx の鍵・専用ログインは ~/.config の下）。Claude Code の書く子にも効く
+# （Codex・Grok の書く子には渡さない）
 # （Claude Code の書く子には、secret_reads が、付け替えた $XDG_CONFIG_HOME も拒み、Git の設定の置き場と、その下に在る launcher 自身の
 # scripts だけを戻す）。
 # ~/.local/share 全体は拒否しない（uv・mise・pipx の道具がそこにある）
@@ -295,10 +296,12 @@ def secret_reads(cfg: Path, needed: list[Path], env: dict) -> dict:
     そのものにすると、同じ道筋が許可と拒否に並ぶ。drvfs のマウントの守らない範囲は drvfs_denies。拒むのは gh の設定と credential store
     を含む $XDG_CONFIG_HOME そのものと、その下の Git の設定の置き場の credentials だけで、$XDG_CONFIG_HOME/git の中のほかの名前の
     認証情報は読める（~/.config/git と同じ）。XDG_CONFIG_HOME の外の XDG の置き場（XDG_DATA_HOME・XDG_STATE_HOME など）は付け替えに
-    そろえない。"""
+    そろえない。付け替え先が対象の中に在ると、その場所は子から読めない（書ける）。$XDG_CONFIG_HOME を拒み、$XDG_CONFIG_HOME/git を戻し、
+    その中の credentials を拒む入れ子が効くことは、Linux（WSL2）の実物の子で確かめ、macOS では確かめていない。"""
     xdg = env.get("XDG_CONFIG_HOME")
     conf_git = Path(xdg) / "git" if xdg else Path.home() / ".config" / "git"  # 子の git が読む置き場（git と同じ決め方）
-    places = [Path.home() / p for p in SECRET_PLACES] + ([Path(xdg)] if xdg else []) + [conf_git / "credentials"]
+    # credentials は綴りと実の道筋の両方で拒む（conf_git が symlink か、drvfs のマウントの中で実の道筋で戻されると、綴りの拒否は効かないことがある）
+    places = [Path.home() / p for p in SECRET_PLACES] + ([Path(xdg)] if xdg else []) + [conf_git / "credentials", Path(os.path.realpath(conf_git)) / "credentials"]
     deny = list(dict.fromkeys(p for p in places if os.path.lexists(p))) + [cfg]
     scripts = Path(__file__).resolve().parent
     allow = ([conf_git] if os.path.lexists(conf_git) else []) + ([scripts] if any(Path(os.path.realpath(p)) in scripts.parents for p in deny) else [])
@@ -328,11 +331,12 @@ def git_config_files(env: dict) -> set[Path]:
     ~/.config/git/config も読まないが、子の Git の設定の置き場（~/.config/git。Claude Code の書く子では、付け替えた $XDG_CONFIG_HOME/git）は
     ignore・attributes の置き場でもあるので、今までどおり丸ごと読ませる（この一覧の外。中の config は、子の git が使わなくても読める）。付け替えた先が子に読ませない場所に在ると、一覧には入るが子は読めず、子の git は
     全体の設定なしで動く（拒む置き場を Git の設定のファイルより優先する。include の先が ~/.ssh に在るときと同じ）: ~/.config/git の外の
-    認証情報の置き場（~/.config の下など）と bb-writ の設定の置き場は、読み取り専用の子も Claude Code の書く子（前から）も読めず、
+    認証情報の置き場（~/.config の下など。付け替えた構成の Claude Code の書く子では、$XDG_CONFIG_HOME の下の git の外も同じ）と bb-writ の設定の置き場は、読み取り専用の子も Claude Code の書く子（前から）も読めず、
     ホームの下の symlink を通る道筋と bb-writ の状態の置き場は、読み取り専用の Claude Code の子が読めない。読み取り専用の子には
     XDG_CONFIG_HOME を渡さない（READ_ONLY_ENV）ので、その子の git は、利用者が付け替えた $XDG_CONFIG_HOME/git/config を使わず
-    ~/.config/git/config を読む（前からの振る舞い。一覧もそれに合わせる）。相対の XDG_CONFIG_HOME は、どの子にも渡さない（Claude Code の書く子からは
-    command が外す）ので、一覧も子の git も ~/.config/git/config を読む。HOME が相対の値のとき（書く子だけに渡る）、一覧は
+    ~/.config/git/config を読む（前からの振る舞い。一覧もそれに合わせる）。相対の XDG_CONFIG_HOME は、Claude Code の書く子からは command が外し、
+    読み取り専用の子には渡さないので、その子たちの一覧も子の git も ~/.config/git/config を読む（Codex・Grok の書く子には親の環境のまま
+    渡るが、その子には、この一覧を使わない）。HOME が相対の値のとき（書く子だけに渡る）、一覧は
     launcher の作業ディレクトリから解いたファイルを数え、子の git は子の作業ディレクトリから解く。HOME が空の値（書く子だけ。読み取り専用の子は起動しない）のとき、一覧は GIT_CONFIG_GLOBAL も XDG_CONFIG_HOME も無ければ全体の設定を何も数えない。2 つの
     全体の設定にまたがる includeIf の条件（一方の全体の設定の値を、もう一方の includeIf hasconfig: が見る形）は、ファイルを 1 つずつ
     数えるので評価されず、その先の入れ子を拾わない（子の git がその設定を読めないだけ）。"""
@@ -488,7 +492,9 @@ def home_entries(skip: list[Path]) -> tuple[set[str], set[str], set[str]]:
 def cli_place(p: Path) -> bool:
     """子の CLI（Claude Code）が、CLAUDE_CONFIG_DIR に関わらずホームに作る自分の置き場の、中身の空のディレクトリか。
     ~/.claude の直下（名前は問わない。2.1.309 の ssh、2.1.327 の bridge-spawn・child-logs・daemon・file-history。使った機能で変わり、
-    名前の一覧は完成しない）と ~/.config/anthropic。子のコマンドは本物の ~/.claude に書けない（Claude Code の子は sandbox の中だけ、
+    名前の一覧は完成しない）と ~/.config/anthropic、launcher の環境の XDG_CONFIG_HOME が空でなく絶対の道筋なら $XDG_CONFIG_HOME/anthropic
+    （Claude Code の書く子は付け替えた XDG_CONFIG_HOME を受け取り、CLI がその下に作る。#113。相対の値は書く子に渡さないので数える）。
+    子のコマンドは本物の ~/.claude に書けない（Claude Code の子は sandbox の中だけ、
     Codex・Grok の子は拒否。2026-11-18）ので、ここの空のディレクトリは CLI 自身のもので、.bash_profile のようにほかの道具が読む場所でもない。
     数えないだけで消さない（次の起動でも使われ、並行する別の委任の子と競う）。どのホストの委任でも同じ（並行する Claude Code の子が作ったものを見る）。
     空のファイルと、空の ~/.claude そのものは数える。symlink は home_entries がもともと見ず、~/.claude が symlink ならその下も見ない。
@@ -496,7 +502,8 @@ def cli_place(p: Path) -> bool:
     home = Path.home()
     if not p.is_dir():
         return False
-    return p.parent == home / ".claude" or p == home / ".config" / "anthropic"
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    return p.parent == home / ".claude" or p == home / ".config" / "anthropic" or bool(xdg) and os.path.isabs(xdg) and p == Path(xdg) / "anthropic"
 
 
 # 書く子が書けた作業場所で動かす git の頭。git status・ls-files が設定から走らせる core.fsmonitor を外す（コマンド行の -c は、

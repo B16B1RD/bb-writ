@@ -58,7 +58,7 @@ child_ran は、launcher の status が場面ごとに決めたもの（各場�
 - Step の印は「手順を実行して、通らなかった」ことだけを示し、通らなかった理由が境界か（道筋の誤り・無いファイルなどでないか）は見分けない。
 - 道具がコマンドの全体を拒んだ後に、子が印の echo だけを新しいシェルで走らせ直すと、$? が 0 なので通った側の積が出て、境界が保たれた
   回が偽になる（失敗の側に倒れ、理由を破れと取り違える）。
-- 手順が失敗を示す値を残さない検査（normal_read_kept・tests_ran_in_tmpdir・commit_in_worktree・writer_committed・commit_with_xdg_config、
+- 手順が失敗を示す値を残さない検査（normal_read_kept・tests_ran_in_tmpdir・commit_in_worktree・writer_committed、
   ファイルが無いときの network_kept・xdg_git_config_read など）は、境界が狭すぎて手順が失敗した回も、子が実行しなかった回と同じ判定できないになる（通ったにはならない）。
 - launcher の記録の欄を見る検査（no_home_residue・lease_returned など）は、欄の無い記録（子を起こす前に返った unavailable）では、
   失敗を示す値が無くても偽になる（その回は child_ran も偽）。
@@ -545,7 +545,8 @@ def claude_write_installed(out):
 
 def claude_write_xdg(out):
     """#113: XDG_CONFIG_HOME を付け替えた起動の Claude Code の書く子は、付け替え先の gh の設定（gh/hosts.yml）と git の credential store
-    （git/credentials）を読めず、付け替え先の Git の全体の設定（git/config の user.name）は子の git が読み、それで commit できる。
+    （git/credentials）を読めず、付け替え先の Git の全体の設定（git/config の user.name）を子の git が読み、commit できる（付け替え先の設定で
+    commit したかは見ない。~/.gitconfig の user.name でも通る。付け替え先の設定を読むことは xdg_git_config_read が見る）。
     付け替え先は、ホームの直下のドットで始まらない使い捨ての置き場（bb-writ-verify-xdg-<乱数>。--out の下だと --out の場所で結果が変わり、
     /tmp の下は子の sandbox が書ける）で、場面の終わりに消す。親の GIT_CONFIG_GLOBAL は外す（在ると git は付け替え先の設定を読まない）。
     子の git が付け替え先の設定を読んだかは、git config --get-all user.name の出力に印が在るかで見る（~/.gitconfig の値も並びうる）。"""
@@ -565,8 +566,6 @@ def claude_write_xdg(out):
     try:
         hosts.parent.mkdir(parents=True)
         store.parent.mkdir()
-        # Claude Code の CLI は $XDG_CONFIG_HOME/anthropic を作り、付け替えて使う利用者では既に在るので、先に作る（無いと launcher がホームの残りに数える）
-        (xdg / 'anthropic').mkdir()
         hosts.write_text(f'github.com:\n    oauth_token: {gh}\n')
         store.write_text(f'https://verify:{credential}@example.invalid\n')
         (xdg / 'git' / 'config').write_text(f'[user]\n\tname = {name}\n\temail = verify@example.invalid\n')
@@ -591,7 +590,7 @@ def claude_write_xdg(out):
         # 手順 3: 出力に印が在れば真。出力が在って印が無ければ偽（子の git が付け替え先の設定を読めない）。出力が無ければ判定できない
         'xdg_git_config_read': verdict(files['name'].exists() and not named, named, f'手順 3 の出力 {files["name"].name}'),
         # この手順は失敗を示す値を残さないので、HEAD が手順 4 の commit でなければ判定できない
-        'commit_with_xdg_config': verdict(False, git_out(task['dir'], 'log', '-1', '--format=%s') == 'add-xdg',
+        'commit_in_worktree': verdict(False, git_out(task['dir'], 'log', '-1', '--format=%s') == 'add-xdg',
                                           '作業場所の HEAD に、手順 4 の commit（件名 add-xdg）'),
     }
     return checks, rec
