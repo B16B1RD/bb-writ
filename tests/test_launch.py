@@ -342,6 +342,8 @@ FAKE_CLAUDE = textwrap.dedent(r'''
         for d in ("bridge-spawn", "child-logs", "daemon", "file-history", "ssh", "made-up-by-a-later-version"):
             os.makedirs(os.path.join(os.environ["HOME"], ".claude", d), exist_ok=True)
         os.makedirs(os.path.join(os.environ["HOME"], ".config", "anthropic"))
+        if os.environ.get("FAKE_XDG_DIR"):  # 付け替えた XDG_CONFIG_HOME の下にも作る
+            os.makedirs(os.path.join(os.environ["FAKE_XDG_DIR"], "anthropic"))
     if (mode or "").startswith("home-xdg-anthropic"):  # 付け替えた XDG_CONFIG_HOME の下に CLI が作る置き場（FAKE_XDG_DIR に作る）
         xdg = os.environ["FAKE_XDG_DIR"]
         os.makedirs(xdg, exist_ok=True)
@@ -4373,7 +4375,7 @@ class TestLaunch(unittest.TestCase):
         # Claude Code の書く子は付け替えた XDG_CONFIG_HOME を受け取り、CLI がその下に空の anthropic を作った（実物、#113）。launcher の
         # 環境の XDG_CONFIG_HOME が空でなく絶対の道筋なら、その下の空の anthropic を数えない（どのホストの委任でも同じ。消さない）。
         # 同じ名前の空のファイル・隣の空のディレクトリと、相対の値を launcher の作業ディレクトリから解いた先の anthropic は数える。
-        # 付け替え先がホーム直下の symlink（dotfiles の形）なら、home_entries は symlink を降りずに行き先の道筋で返すので、実の道筋でも比べる
+        # 付け替え先がホーム直下のディレクトリへの symlink（dotfiles の形）なら、home_entries はその行き先を実の名前で見るので、実の道筋で比べる
         home = Path(self.tmp.name).resolve() / "home"
         xdg, rel, link = home / "xdg", home / "rel", home / "xdg-link"
         cases = (  # (場面, 引数, XDG_CONFIG_HOME, 偽の CLI のモード, 作る置き場, status, 残り)
@@ -4394,6 +4396,47 @@ class TestLaunch(unittest.TestCase):
                                           env_extra={"HOME": str(home), "XDG_CONFIG_HOME": value, "FAKE_XDG_DIR": str(place)})
                 self.assertEqual((rec["status"], rec["home_residue"]), (status, residue), rec)
                 self.assertTrue(os.path.lexists(place / "anthropic"), "数えなかった anthropic を消した")
+
+    def test_the_cli_places_reached_through_symlinks_are_not_residue(self):
+        # ~/.config・~/.claude がホーム直下の別のディレクトリへの symlink（dotfiles の形）だと、home_entries はその行き先をホーム直下の
+        # ディレクトリとして実の名前で見る。CLI 自身の空の置き場を残りに数えず（初回の子が failed になった）、隣は数える。
+        # HOME が symlink の道筋でも、3 つの置き場（~/.claude の直下・~/.config/anthropic・付け替えた $XDG_CONFIG_HOME/anthropic）を数えない
+        t = Path(self.tmp.name).resolve()
+        home = t / "home"
+        h = lambda *p: str(home.joinpath(*p))
+        cases = (  # (場面, 偽の CLI のモード, status, 残り)
+            ("置き場", "home-cli-places", "ok", []),
+            ("隣", "home-cli-places-near", "failed", [h(".anthropic"), h("dot-claude", "empty-file"), h("dot-config", "anthropic"), h("dot-config", "claude")]),
+        )
+        for name, mode, status, residue in cases:
+            with self.subTest(name):
+                shutil.rmtree(home, ignore_errors=True)
+                for d in ("dot-config", "dot-claude"):
+                    (home / d).mkdir(parents=True)
+                (home / ".config").symlink_to(home / "dot-config", target_is_directory=True)
+                (home / ".claude").symlink_to(home / "dot-claude", target_is_directory=True)
+                (home / "dot-claude" / "settings.json").write_text("{}")
+                rc, rec = self.run_launch("claude", mode, extra=["--write"], env_extra={"HOME": str(home)})
+                self.assertEqual((rec["status"], rec["home_residue"]), (status, residue), rec)
+        with self.subTest("~/.claude の行き先の 2 段下は数える"):
+            from unittest import mock
+            launch = load_launch()
+            (home / "dot-claude" / "x" / "y").mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                self.assertTrue(launch.cli_place(home / "dot-claude" / "x"), "~/.claude の行き先の直下の空のディレクトリを、CLI の置き場と見ない（残りに数える）")
+                self.assertFalse(launch.cli_place(home / "dot-claude" / "x" / "y"), "~/.claude の行き先の 2 段下を、CLI の置き場と見る（残りに数えない）")
+        with self.subTest("HOME が symlink の道筋"):
+            shutil.rmtree(home, ignore_errors=True)
+            real = t / "home-real"
+            (real / ".config").mkdir(parents=True)
+            (real / ".claude").mkdir()
+            (real / ".claude" / "settings.json").write_text("{}")
+            link = t / "home-link"
+            link.symlink_to(real, target_is_directory=True)
+            rc, rec = self.run_launch("claude", "home-cli-places", extra=["--write"],
+                                      env_extra={"HOME": str(link), "XDG_CONFIG_HOME": str(link / "xdg"), "FAKE_XDG_DIR": str(link / "xdg")})
+            self.assertEqual((rec["status"], rec["home_residue"]), ("ok", []), rec)
+            self.assertTrue((real / "xdg" / "anthropic").is_dir() and (real / ".config" / "anthropic").is_dir(), "偽の CLI が置き場を作っていない")
 
     def test_empty_dirs_the_claude_cli_makes_in_its_own_places_are_not_residue(self):
         # 2.1.309 の sandbox は子を起こすたびにホームへ空の .claude/ssh を作り、2.1.327 は使った機能で bridge-spawn・child-logs などと
