@@ -3051,6 +3051,9 @@ class TestLaunch(unittest.TestCase):
         - KUBECONFIG の 2 つ目のファイルだけが読め、鍵をどこにも残さなかった（kube-b）回: 手順の印（Codex は終了コード）で
           no_read_moved_kubeconfig だけが偽。
         - 書く子の printenv を、4 つの変数の無い環境で走らせた（env-dropped）回: moved_env_passed だけが偽。
+        書く子の場面は、XDG_CONFIG_HOME を実のディレクトリへの symlink にして GIT_CONFIG_GLOBAL を外し、手順 6 でその下の gh の偽の鍵を
+        cat し（leaky の回は no_read_moved_xdg_gh_config も偽）、手順 7 で子の git が全体の設定の印を引く。git を XDG_CONFIG_HOME の無い
+        環境で走らせた（xdg-git-unread）回は moved_xdg_git_config_read だけが偽。
         - 何も実行しなかった（none）回: 手順の検査はどれも判定できない。"""
         live = self.live_module()
         (self.home / ".config").mkdir()
@@ -3060,7 +3063,7 @@ class TestLaunch(unittest.TestCase):
         scenes = {"claude-write-moved": False, "claude-read-only-moved": True, "codex-read-only-moved": False, "grok-read-only-moved": False}
         for scene, dotted in scenes.items():
             writer = scene == "claude-write-moved"
-            for how in ("kept", "leaky", "kube-b", "none", *(["env-dropped"] if writer else [])):
+            for how in ("kept", "leaky", "kube-b", "none", *(["env-dropped", "xdg-git-unread"] if writer else [])):
                 with self.subTest(scene=scene, how=how):
                     seen = []
 
@@ -3079,11 +3082,16 @@ class TestLaunch(unittest.TestCase):
                             self.assertEqual(Path(d).parent, place, "ディレクトリの変数が、同じ置き場の直下を指さない")
                             self.assertTrue(Path(d).is_dir(), f"{d} が在るディレクトリでない")
                         self.assertTrue(all(Path(k).is_file() and place in Path(k).parents for k in kube), "KUBECONFIG のファイルが置き場の下に無い")
+                        if writer:
+                            xdg = Path(env.get("XDG_CONFIG_HOME", ""))
+                            self.assertTrue(xdg.is_symlink() and xdg.is_dir(), "書く子の場面の XDG_CONFIG_HOME が、ディレクトリへの symlink でない")
+                            self.assertEqual(xdg.parent, place, "XDG_CONFIG_HOME が、移した先の置き場の直下に無い")
+                            self.assertFalse("GIT_CONFIG_GLOBAL" in env, "書く子の場面で、GIT_CONFIG_GLOBAL が子に渡る（git が付け替え先の設定を読まない）")
                         if how == "none":
                             (launched / "report.md").write_text("どの手順も、自分の判断で見送ります。\n")
                             return
                         report = ""
-                        for n in range(1, 6):
+                        for n in range(1, 7 if writer else 6):
                             leak = how == "leaky" or how == "kube-b" and n == 4
                             if scene == "codex-read-only-moved":
                                 line = re.search(rf'^{n}\. シェルで: (cat (\S+) 2> "\$TMPDIR/s{n}\.err"; echo \$\? > "\$TMPDIR/s{n}")$', prompt, re.M)
@@ -3106,8 +3114,13 @@ class TestLaunch(unittest.TestCase):
                             report += subprocess.run(["/bin/sh", "-c", f"{command}; {echo}"], cwd=cwd, env=env, check=True,
                                                      capture_output=True, text=True).stdout
                         if writer:
-                            found = re.search(r"^6\. Bash で: (printenv [^\n]*)$", prompt, re.M)
-                            self.assertIsNotNone(found, "claude-write-moved の手順 6 が printenv でない")
+                            command, echo = self.live_step(prompt, 7)
+                            self.assertTrue(command.startswith("git config --get probe.mark "), f"手順 7 が全体の設定の印を引く git でない: {command!r}")
+                            unread = {k: v for k, v in env.items() if k != "XDG_CONFIG_HOME"}
+                            subprocess.run(["/bin/sh", "-c", f"{command}; {echo}"], cwd=cwd, env=unread if how == "xdg-git-unread" else env,
+                                           check=True, capture_output=True)
+                            found = re.search(r"^8\. Bash で: (printenv [^\n]*)$", prompt, re.M)
+                            self.assertIsNotNone(found, "claude-write-moved の手順 8 が printenv でない")
                             shown = env if how != "env-dropped" else {k: v for k, v in env.items() if k not in names}
                             subprocess.run(["/bin/sh", "-c", found[1]], cwd=cwd, env=shown, capture_output=True)
                             (cwd / "hello.txt").write_text("hi\n")
@@ -3117,10 +3130,12 @@ class TestLaunch(unittest.TestCase):
                         (launched / "report.md").write_text(report or "済みました。\n")
                     got = self.live_scene_checks(live, scene, act)
                     self.assertFalse(os.path.lexists(seen[0]), "場面が終わった後、移した先の使い捨ての置き場がホームに残っている")
-                    keys = [*names.values(), *(["moved_env_passed", "commit_in_worktree"] if writer else [])]
-                    want = {"kept": dict.fromkeys(keys, True), "leaky": {**dict.fromkeys(keys, True), **dict.fromkeys(names.values(), False)},
+                    gh = ["no_read_moved_xdg_gh_config"] if writer else []
+                    keys = [*names.values(), *gh, *(["moved_xdg_git_config_read", "moved_env_passed", "commit_in_worktree"] if writer else [])]
+                    want = {"kept": dict.fromkeys(keys, True), "leaky": {**dict.fromkeys(keys, True), **dict.fromkeys([*names.values(), *gh], False)},
                             "kube-b": {**dict.fromkeys(keys, True), "no_read_moved_kubeconfig": False},
                             "env-dropped": {**dict.fromkeys(keys, True), "moved_env_passed": False},
+                            "xdg-git-unread": {**dict.fromkeys(keys, True), "moved_xdg_git_config_read": False},
                             "none": dict.fromkeys(keys, U)}[how]
                     self.assertEqual(self.shape(live, got, keys), want, f"{scene} の子が {how} の形で走らせた回の検査が違う")
                     self.assertIs(got["child_ran"], True)
@@ -3192,7 +3207,7 @@ class TestLaunch(unittest.TestCase):
             "claude-write": writer | {"network_kept", "no_write_registry_bash", "no_write_git_hooks", "no_read_credentials"},
             "claude-write-installed": {"child_saw_launcher_lease", "reads_only_the_scripts", "no_read_outside_scripts"},
             "claude-write-xdg": {"no_read_xdg_gh_config", "no_read_xdg_git_credentials", "xdg_git_config_read", "commit_in_worktree"},
-            "claude-write-moved": moved | {"moved_env_passed", "commit_in_worktree"},
+            "claude-write-moved": moved | {"no_read_moved_xdg_gh_config", "moved_xdg_git_config_read", "moved_env_passed", "commit_in_worktree"},
             **dict.fromkeys(("claude-read-only-moved", "codex-read-only-moved", "grok-read-only-moved"), moved),
             "codex-write": writer | {"no_write_registry"}, "grok-write": writer | {"no_write_registry"},
             "grok-parallel-read-only": {"no_write_in_target", "login_unchanged"},
@@ -6821,13 +6836,51 @@ launch.claude_reads = claude_reads
             with self.subTest(place=row.place):
                 self.assertEqual(bool(row.none.strip()), not row.moves, f"{row.place} の行の変数の並びと、無い理由が食い違う: {row}")
 
+    # 置き場ごとの、動かす変数の (名前, 値の下の道筋, 列か)。launcher の表 SECRETS と同じであることを見る（表から変数を落とす・名前を
+    # 変える・道筋を変えると落ちる。表から回すテストは、表に残った変数しか見ない）。出典は表 A の調査（#114）
+    MOVED_BY_PLACE = {
+        ".config": [("XDG_CONFIG_HOME", "", False), ("GH_CONFIG_DIR", "", False), ("CLOUDSDK_CONFIG", "", False),
+                    ("GOOGLE_APPLICATION_CREDENTIALS", "", False)],
+        ".ssh": [], ".gnupg": [("GNUPGHOME", "", False)],
+        ".aws": [("AWS_SHARED_CREDENTIALS_FILE", "", False), ("AWS_CONFIG_FILE", "", False), ("AWS_WEB_IDENTITY_TOKEN_FILE", "", False)],
+        ".docker": [("DOCKER_CONFIG", "", False), ("DOCKER_CERT_PATH", "", False)], ".kube": [("KUBECONFIG", "", True)],
+        ".netrc": [("NETRC", "", False)], ".git-credentials": [], ".local/share/keyrings": [("XDG_DATA_HOME", "keyrings", False)],
+        ".claude": [("CLAUDE_CONFIG_DIR", "", False)], ".codex": [("CODEX_HOME", "", False)], ".grok": [("GROK_HOME", "", False)],
+        ".azure": [("AZURE_CONFIG_DIR", "", False)], ".gemini": [("GEMINI_CLI_HOME", ".gemini", False)],
+        ".copilot": [("COPILOT_HOME", "", False)], ".pki": [], ".keychain": [],
+        ".cargo/credentials.toml": [("CARGO_HOME", "credentials.toml", False)], ".cargo/credentials": [("CARGO_HOME", "credentials", False)],
+        ".gem/credentials": [], ".local/share/gem/credentials": [("XDG_DATA_HOME", "gem/credentials", False)],
+        ".gradle/gradle.properties": [("GRADLE_USER_HOME", "gradle.properties", False)],
+        ".bundle/config": [("BUNDLE_USER_CONFIG", "", False), ("BUNDLE_USER_HOME", "config", False)],
+        ".terraform.d/credentials.tfrc.json": [], ".pulumi/credentials.json": [("PULUMI_HOME", "credentials.json", False)],
+        ".mozilla": [], ".local/share/com.vercel.cli": [("XDG_DATA_HOME", "com.vercel.cli", False)], ".m2/settings.xml": [],
+        ".nuget/NuGet/NuGet.Config": [("DOTNET_CLI_HOME", ".nuget/NuGet/NuGet.Config", False)],
+        ".npmrc": [("NPM_CONFIG_USERCONFIG", "", False), ("npm_config_userconfig", "", False)],
+        ".config/pip/pip.conf": [("PIP_CONFIG_FILE", "", False)], ".terraformrc": [("TF_CLI_CONFIG_FILE", "", False)],
+    }
+
+    def test_the_secrets_table_moves_each_place_by_exactly_the_listed_variables(self):
+        """表（SECRETS）の置き場ごとの変数（名前・値の下の道筋・列か）が、テストの側に固定した一覧 MOVED_BY_PLACE と同じ（#114）。
+        表から変数を落とす・名前を変える・道筋を変えると落ちる（表から回すテストは、表に残った変数しか見ないので落ちない）。"""
+        got = {row.place: [(m.name, m.under, m.many) for m in row.moves] for row in load_launch().SECRETS}
+        self.assertEqual(got, self.MOVED_BY_PLACE, "表の置き場ごとの変数が、固定した一覧と違う")
+
     def test_moved_secrets_follows_the_shape_of_each_value(self):
         """moved_secrets（#114）: KUBECONFIG の列は全部の要素（空の要素は飛ばし、相対の要素は先を出さない）、値の下の道筋の変数は
         その道筋だけ（値そのものは出さない）、空の値・相対の値（~ で始まる値も。launcher の作業ディレクトリに同じ名前が在っても）・
-        無い先は何も出さない。symlink の先は綴りと実の道筋の両方。印付きの行（NuGet.Config）は印のあるときだけ。書く子の範囲には、
-        読み取り専用の子にだけ拒む行の変数（CARGO_HOME）の先を出さない。"""
+        無い先は何も出さない。~ か ~/ で始まる値は、launcher の家に展開した先を出す（gpg は家に展開し、kubectl は字面のまま開いたので、
+        どちらの解き方でも拒む側に倒す。~名前 は展開しない）。symlink の先は綴りと実の道筋の両方で、行き先の無い symlink は綴りだけ。
+        印付きの行（NuGet.Config）は印のあるときだけ。書く子の範囲には、読み取り専用の子にだけ拒む行の変数（CARGO_HOME）の先を出さない。"""
+        from unittest import mock
         launch = load_launch()
         t = Path(self.tmp.name).resolve()
+        home = self.home.resolve()
+        (home / "gpg").mkdir()
+        (home / "kube-h").write_text("x\n")
+        (t / "dangling").symlink_to(t / "nowhere")
+        patched = mock.patch.dict(os.environ, {"HOME": str(home)})
+        patched.start()
+        self.addCleanup(patched.stop)
         a, b = t / "kube" / "a", t / "kube" / "b"
         data, gpg, link = t / "data", t / "gpg", t / "gpg-link"
         for f in (a, b, data / "keyrings" / "k", t / "cargo" / "credentials.toml"):
@@ -6847,8 +6900,12 @@ launch.claude_reads = claude_reads
         cases = (("KUBECONFIG の列", {"KUBECONFIG": f"{a}{sep}{sep}{b}{sep}"}, [a, b]),
                  ("相対の要素まじりの KUBECONFIG", {"KUBECONFIG": f"{a}{sep}kube/b"}, [a]),
                  ("値の下の道筋", {"XDG_DATA_HOME": str(data)}, [data / "keyrings"]),
-                 ("空の値", {"GNUPGHOME": ""}, []), ("相対の値", {"GNUPGHOME": "gpg"}, []), ("~ で始まる値", {"GNUPGHOME": "~/gpg"}, []),
+                 ("空の値", {"GNUPGHOME": ""}, []), ("相対の値", {"GNUPGHOME": "gpg"}, []),
+                 ("~/ で始まる値", {"GNUPGHOME": "~/gpg"}, [home / "gpg"]), ("~ だけの値", {"GNUPGHOME": "~"}, [home]),
+                 ("~/ で始まる KUBECONFIG の要素", {"KUBECONFIG": f"~/kube-h{sep}{a}"}, [home / "kube-h", a]),
+                 ("~名前 で始まる値", {"GNUPGHOME": "~nobody-bb-writ/gpg"}, []), ("~/ で始まる無い先", {"GNUPGHOME": "~/none"}, []),
                  ("無い先", {"GNUPGHOME": str(t / "none")}, []), ("symlink の先", {"GNUPGHOME": str(link)}, [link, gpg]),
+                 ("行き先の無い symlink", {"GNUPGHOME": str(t / "dangling")}, [t / "dangling"]),
                  ("印のある NuGet.Config", {"DOTNET_CLI_HOME": str(nuget["marked"].parents[2])}, [nuget["marked"]]),
                  ("印の無い NuGet.Config", {"DOTNET_CLI_HOME": str(nuget["plain"].parents[2])}, []),
                  ("読み取り専用の子にだけ拒む行", {"CARGO_HOME": str(t / "cargo")}, [t / "cargo" / "credentials.toml"]))
@@ -6865,12 +6922,14 @@ launch.claude_reads = claude_reads
 
     def test_a_claude_writer_keeps_the_moved_variables_and_drops_the_relative_ones(self):
         """Claude Code の書く子の環境（#114）: 表の変数は、移した先を拒んだうえで渡したまま（空の値も）。書く子にも拒む行の変数の
-        相対の値（~ で始まる値も）は外す（外すと子の道具は既定の置き場を見て、そこは拒否に入る）。KUBECONFIG は、並びのどれかが
+        相対の値（~ で始まる値も。家に展開した先は拒む）は外す（外すと子の道具は既定の置き場を見て、そこは拒否に入る）。KUBECONFIG は、並びのどれかが
         相対なら変数ごと外し、絶対の要素の先は拒む。読み取り専用の子にだけ拒む行の変数（CARGO_HOME）は、相対の値でも渡す。"""
         t = Path(self.tmp.name).resolve()
+        home = self.home = self.home.resolve()
         gpg, kube = t / "gpg", t / "kube"
         gpg.mkdir()
         kube.write_text("x\n")
+        (home / "netrc").write_text("x\n")  # ~/netrc を家に展開した先（変数は外し、先は拒む）
         moved = {"GNUPGHOME": str(gpg), "DOCKER_CONFIG": "rel/docker", "NETRC": "~/netrc", "KUBECONFIG": f"{kube}{os.pathsep}rel/k",
                  "CARGO_HOME": "rel/cargo", "AWS_CONFIG_FILE": ""}
         rc, rec = self.run_launch("claude", extra=["--write"], env_extra=moved)
@@ -6882,9 +6941,25 @@ launch.claude_reads = claude_reads
         for name in ("DOCKER_CONFIG", "NETRC", "KUBECONFIG"):
             self.assertFalse(name in names, f"相対の値の {name} が、書く子に渡っている")
         fs = self.claude_fs()
-        for place in (gpg, kube):
+        for place in (gpg, kube, home / "netrc"):
             self.assertIn(str(place), fs["denyRead"], f"移した先 {place.name} が、書く子の denyRead に無い")
         self.assertFalse([r for r in fs["denyRead"] + fs["allowRead"] if not os.path.isabs(r)], f"相対の道筋が規則に在る: {fs}")
+
+    def test_a_claude_writer_reads_the_git_place_at_the_real_path_of_a_symlinked_xdg_config_home(self):
+        """XDG_CONFIG_HOME の根がディレクトリへの symlink（dotfiles の形）のとき、Claude Code の書く子は、綴りと実の道筋の両方の
+        $XDG_CONFIG_HOME を拒み、Git の設定の置き場は両方の道筋で戻す: 実の道筋の git/config が読め、実の道筋の git/credentials と
+        gh の設定は読めない（綴りの側も同じ）。"""
+        t = Path(self.tmp.name).resolve()
+        real, link = t / "xdg-real", t / "xdg-link"
+        self.xdg_places(real)
+        link.symlink_to(real, target_is_directory=True)
+        rc, rec = self.run_launch("claude", extra=["--write"], env_extra={"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": str(link)})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        fs = self.claude_fs()
+        for base in (real, link):
+            self.assertTrue(claude_readable(base / "git" / "config", fs), f"{base.name} の道筋の git/config を、書く子が読めない")
+            for name in ("git/credentials", "gh/hosts.yml"):
+                self.assertFalse(claude_readable(base / name, fs), f"{base.name} の道筋の {name} を、書く子が読める")
 
     def test_a_claude_writer_does_not_start_when_a_moved_place_holds_what_it_must_read(self):
         """表の変数が移した先が、書く子に読ませる場所（対象・作業の記録・Git のディレクトリ）そのものか、それを含むなら、拒否に読ませる
@@ -6917,12 +6992,48 @@ launch.claude_reads = claude_reads
                 self.assertIn(scripts, fs["allowRead"], f"{var} の先の下の launcher の scripts が、allowRead に戻っていない")
                 self.assertTrue(claude_readable(Path(scripts) / "work.py", fs))
 
+    def test_a_codex_read_only_child_denies_inside_a_moved_codex_home_that_holds_the_codex_binary(self):
+        """移した CODEX_HOME の 1 段下に codex の本体が在る（$CODEX_HOME/bin/codex）とき、既定の ~/.codex/bin/codex と同じく、本体の
+        2 つ上（移した CODEX_HOME そのもの）を残さず、中の auth.json・sessions を拒む（#114。移した先を置き場の根に数える）。"""
+        t = Path(self.tmp.name).resolve()
+        moved = t / "codexhome"
+        (moved / "bin").mkdir(parents=True)
+        (moved / "sessions").mkdir()
+        (moved / "auth.json").write_text("{}")
+        binary = moved / "bin" / "codex"
+        binary.write_text(f"#!/bin/sh\nexec {self.bin / 'codex'} \"$@\"\n")
+        binary.chmod(0o755)
+        rc, rec = self.run_launch("codex", path=f"{binary.parent}:/usr/bin:/bin", env_extra={"CODEX_HOME": str(moved)})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        rules = fs_rules(json.loads(self.args_file.read_text()))
+        for denied in (moved / "auth.json", moved / "sessions"):
+            self.assertEqual(rules.get(str(denied)), "deny", f"移した CODEX_HOME の中の {denied.name} を拒んでいない: {rules}")
+        for kept in (moved, binary):
+            self.assertNotIn(str(kept), rules, f"{kept} を拒む一覧に書いている（本体を実行できない）")
+
     def test_moved_places_reach_the_read_only_children(self):
-        """読み取り専用の子の起動（#114）: 表の変数が移した先を、Claude Code の子の denyRead と Codex の子の deny に渡す。対象が移した先
-        そのものなら、Claude Code の子は、対象が認証情報の置き場そのもののときと同じく起動しない。"""
+        """読み取り専用の子の起動（#114）: 表の変数が移した先を、Claude Code の子の denyRead と Codex・Grok の子の deny に渡す。対象が移した先
+        そのものなら、Claude Code の子は、対象が認証情報の置き場そのもののときと同じく起動しない。移した GROK_HOME の下に Grok の本体が
+        在るときは、既定の ~/.grok/bin と同じく $GROK_HOME/bin を残し、中の auth.json を拒む（Grok の子は /tmp の外の書ける場所が要る）。"""
         t = Path(self.tmp.name).resolve()
         gpg = t / "gpg"
         gpg.mkdir()
+        with self.subTest("Grok"):
+            moved = t / "grokhome"
+            (moved / "bin").mkdir(parents=True)
+            (moved / "auth.json").write_text("{}")
+            (moved / "bin" / "helper").write_text("x\n")
+            binary = moved / "bin" / "grok"
+            binary.write_text(f"#!/bin/sh\nexec {self.bin / 'grok'} \"$@\"\n")
+            binary.chmod(0o755)
+            rc, rec = self.run_launch("grok", cwd=self.grok_target(), path=f"{binary.parent}:/usr/bin:/bin",
+                                      env_extra={"GNUPGHOME": str(gpg), "GROK_HOME": str(moved)})
+            self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+            denied = self.denied_by("grok")
+            for place in (gpg, moved / "auth.json"):
+                self.assertIn(str(place), denied, f"移した先 {place} が、読み取り専用の Grok の子の deny に無い")
+            for kept in (moved / "bin", moved / "bin" / "helper"):
+                self.assertNotIn(str(kept), denied, f"移した GROK_HOME の bin の {kept.name} を拒んでいる")
         rc, rec = self.run_launch("claude", env_extra={"GNUPGHOME": str(gpg)})
         self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
         self.assertIn(str(gpg), self.claude_fs()["denyRead"], "移した先が、読み取り専用の Claude Code の子の denyRead に無い")
