@@ -2337,11 +2337,16 @@ def default_wait_seconds(env) -> int:
     return WAIT_SECONDS_ATTENDED if env.get(WAIT_ATTENDED_VARIABLE) == "1" else WAIT_SECONDS_UNATTENDED
 
 
+PID_MAX = 2**31 - 1  # --wait の --pid が受ける pid の上限（pid_t に収まる最大）
+
+
 def writer_gone(pid: int) -> bool:
-    """待つ対象の書き手（pid）がもう居ないか。os.kill(pid, 0) が ProcessLookupError なら居ない（pid_t に収まらない値も、そのプロセスは
-    在りえないので居ないと数える）。PermissionError は、ほかの利用者のプロセスとして生きている。Linux では、/proc/<pid>/stat の状態が
-    Z（ゾンビ。終わったが、親がまだ刈っていない）でも居ないと数える。状態は、comm に空白・括弧が入りうるので、最後の ")" の後で読み、
-    読めなければ os.kill の結果のまま（生きている）。守らない範囲は wait_main の docstring。"""
+    """待つ対象の書き手（pid）がもう居ないか。os.kill(pid, 0) が ProcessLookupError なら居ない。OverflowError（pid_t に収まらない値。
+    wait_main は PID_MAX で先に拒むので、この関数を単体で呼ぶときだけ）も、そのプロセスは在りえないので居ないと数える。
+    PermissionError は、ほかの利用者のプロセスとして生きている。Linux では、/proc/<pid>/stat の状態が Z（ゾンビ。終わったが、親が
+    まだ刈っていない。主スレッドだけが終わったプロセスも Z に見える）でも居ないと数える。T（STOP で止められた）などほかの状態は
+    生きている。状態は、comm に空白・括弧が入りうるので、最後の ")" の後で読み、読めなければ os.kill の結果のまま（生きている）。
+    守らない範囲は wait_main の docstring。"""
     try:
         os.kill(pid, 0)
     except (ProcessLookupError, OverflowError):
@@ -2366,7 +2371,7 @@ def wait_main(argv: list[str]) -> int:
     どれも終わらないまま上限に来たら、done が偽の 1 行を出して終了コード 3（まだ動いているか、--pid を渡さなかった書き手が書かずに止まった）。
     --pid は、待つ対象（同じ呼び出しで渡した out か --file。道筋は os.path.abspath でそろえて比べる）と、それを書くプロセス
     （launcher、または指揮者が背景で起こしたコマンドの外側の bash）の pid を 10 進で書いたファイル（前後の空白・改行は許す）を組で受け、
-    くり返せる。待つ対象に無い道筋、同じ対象への 2 回目、読めない pid のファイル、正の整数でない中身は、待たずに引数の誤り（終了コード 2）。
+    くり返せる。待つ対象に無い道筋、同じ対象への 2 回目、読めない pid のファイル、正の整数でない中身、pid の範囲（1〜PID_MAX）の外の値は、待たずに引数の誤り（終了コード 2）。
     回ごとに、今までどおり対象を読み、終わりの形でない対象のうち --pid が在るものは、書き手が終わっている（writer_gone）と見た後で
     もう一度読む（書いてから終わった書き手を失われたと数えないため）。そこで out は record.json が JSON として読めれば今までどおりの終わり、
     --file は在って空でなければ、5 秒たっていなくても終わり（書き手がもう居ないので、書き足されない）。どちらでもなければ、その対象は
@@ -2391,6 +2396,13 @@ def wait_main(argv: list[str]) -> int:
     - pid が別のプロセスに使い回された: 見分けない（そのプロセスが生きていれば、上限まで待つ側に倒れる）。Linux の外では、ゾンビ
       （終わったが親が刈っていない書き手）を生きていると数え、同じく上限まで待つ。
     - 待ち自身が止められた（Bash の timeout など）: 今までどおり 1 行の JSON が出ない。
+    - 渡した pid が書き手のものでない（前の起動の pid、書き手を切り離して先に終わる包みの pid、--wait と別の pid 名前空間で得た pid）:
+      見分けない。その pid が居なければ、書き手が生きていても lost を返す（早すぎる側に倒れる）。呼ぶ側が、今回起こしたプロセスの
+      pid を、同じ名前空間から渡す（delegate の文）。
+    lost は、書き手のプロセスが終わったことだけを言う。書き手が起こしたもの（launcher の子の CLI、外側の bash の中のコマンド）が
+    残って動いているかは見ない。Linux では、主スレッドだけが終わってほかのスレッドが動いているプロセスも Z に見えるので、終わったと
+    数える（launcher と bash はその形でない）。/proc が読めないときに生きていると数える倒し方と、writer_gone の OverflowError の分岐は、
+    見るテストが無い（その環境・値を、テストで安く作れない）。
     --pid の待つ対象は os.path.abspath でそろえるだけで symlink を解かないので、同じ対象を、symlink の下の作業ディレクトリからの相対と、
     symlink を通る絶対で書き分けると、別の道筋と見て引数の誤りにする（黙って待たない）。
     待つ側（指揮者）が、確かめる間隔を自分で決めて短い待ちのループを書かないための手段（確かめるたびに会話の全部を読み直す。
@@ -2433,9 +2445,12 @@ def wait_main(argv: list[str]) -> int:
             text = Path(pid_file).read_text(encoding="utf-8").strip()
         except (OSError, ValueError) as e:
             ap.error(f"--pid の pid のファイル {pid_file} を読めない: {e!r}")
-        if not (text.isascii() and text.isdigit() and int(text) > 0):
+        digits = text.lstrip("0")
+        if not (text.isascii() and text.isdigit() and digits):
             ap.error(f"--pid の pid のファイル {pid_file} の中身が正の整数でない: {text[:40]!r}")
-        pids[key] = int(text)
+        if len(digits) > 10 or int(digits) > PID_MAX:  # 桁数を先に見る（int は 4300 桁を超える文字列を拒む）
+            ap.error(f"--pid の pid のファイル {pid_file} の値が pid の範囲（1〜{PID_MAX}）の外: {text[:40]!r}")
+        pids[key] = int(digits)
     seconds = default_wait_seconds(os.environ) if a.seconds is None else a.seconds
     deadline = time.monotonic() + max(seconds, 0)
 

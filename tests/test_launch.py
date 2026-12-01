@@ -4,6 +4,7 @@ import errno
 import json
 import math
 import threading
+import shlex
 import shutil
 import signal
 import os
@@ -9859,19 +9860,24 @@ class TestWait(unittest.TestCase):
             self.assertLess(spent, 15, f"ゾンビの書き手の out を、上限まで待った（{spent:.1f} 秒）")
 
     def test_wrong_pid_arguments_are_refused_before_waiting(self):
-        # --pid の誤り（待つ対象に無い道筋、同じ対象に 2 回、読めない pid のファイル、正の整数でない中身）は、待たずに終了コード 2。
+        # --pid の誤り（待つ対象に無い道筋、同じ対象に 2 回、読めない pid のファイル、正の整数でない中身、pid の範囲〔1〜2**31-1〕の外の値）は、
+        # 待たずに終了コード 2（範囲の外の値で、黙って lost にも traceback にもしない）。symlink を通る綴りで書き分けた待つ対象は、
+        # abspath が symlink を解かないので、別の道筋と見て引数の誤りにする。
         with tempfile.TemporaryDirectory() as d:
             out, f = Path(d) / "out", Path(d) / "exit-code"
             p, good = self.writer(d)
+            os.symlink(d, Path(d) / "link")
             files = {}
             for name, body in (("empty", ""), ("word", "abc"), ("zero", "0"), ("negative", "-3"), ("fraction", "1.5"),
-                               ("wide-digits", "１２"), ("two", "12 13"), ("not-utf8", b"\xff\xfe")):
+                               ("wide-digits", "１２"), ("two", "12 13"), ("not-utf8", b"\xff\xfe"),
+                               ("beyond-pid-range", f"{2**31}\n"), ("five-thousand-digits", "9" * 5000)):
                 files[name] = Path(d) / f"{name}.pid"
                 (files[name].write_bytes if isinstance(body, bytes) else files[name].write_text)(body)
             cases = [("other-target", ("--pid", Path(d) / "other", good)),
                      ("same-target-twice", ("--pid", out, good, "--pid", f"{d}/./out", good)),
                      ("missing-pid-file", ("--pid", out, Path(d) / "missing.pid")),
                      ("pid-file-is-a-directory", ("--pid", out, d)),
+                     ("target-spelled-through-a-symlink", ("--pid", Path(d) / "link" / "out", good)),
                      *((f"pid-file-{name}", ("--pid", out, path)) for name, path in files.items())]
             for case, extra in cases:
                 with self.subTest(case=case):
@@ -9879,6 +9885,97 @@ class TestWait(unittest.TestCase):
                     self.assertEqual((rc, stdout), (2, ""), f"--pid の誤り（{case}）を、待たずに引数の誤りにしない: {stdout} {stderr}")
                     self.assertTrue("launch.py --wait: error: --pid" in stderr, f"--pid の誤り（{case}）の理由が出ない: {stderr}")
                     self.assertLess(spent, 15, f"--pid の誤り（{case}）で待った（{spent:.1f} 秒）")
+                    self.assertNotIn("Traceback", stderr, f"--pid の誤り（{case}）で traceback が出た: {stderr}")
+
+    def wait_main_with_writer_gone(self, argv, writes):
+        """プロセスの中で wait_main を呼ぶ。writer_gone を、writes() を呼んでから真を返すものに差し替え、1 回目の読みと書き手の
+        生死を見る間に、書き手が書いて終わった順序を作る。終了コードと出した 1 行を返す。"""
+        import contextlib
+        import io
+        from unittest import mock
+        launch, printed = load_launch(), io.StringIO()
+
+        def gone(pid):
+            writes()
+            return True
+        with mock.patch.object(launch, "writer_gone", gone), contextlib.redirect_stdout(printed):
+            rc = launch.wait_main(argv)
+        return rc, json.loads(printed.getvalue())
+
+    def test_a_target_written_between_the_first_read_and_the_writers_end_is_read_again_not_lost(self):
+        # 1 回目の読みでは終わりの形でなく、書き手が終わったと見るまでの間に書かれた対象は、もう一度読んで今までどおりの終わりで返す
+        # （書いてから終わった書き手を lost にしない）。out は record.json の status、--file は 5 秒たっていなくても終わり。
+        with tempfile.TemporaryDirectory() as d:
+            out, f, pid_file = Path(d) / "out", Path(d) / "exit-code", Path(d) / "writer.pid"
+            pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+            def record():
+                out.mkdir(exist_ok=True)
+                (out / "record.json").write_text(json.dumps({"status": "failed", "problems": ["p1"]}), encoding="utf-8")
+            rc, line = self.wait_main_with_writer_gone([str(out), "--pid", str(out), str(pid_file), "--seconds", "30"], record)
+            self.assertEqual((rc, line["done"], line["finished"]), (0, True, [{"out": str(out), "status": "failed", "problems": ["p1"]}]),
+                             f"書き手が終わる直前に書いた record.json を読み直さず、lost にした: {line}")
+            rc, line = self.wait_main_with_writer_gone(["--file", str(f), "--pid", str(f), str(pid_file), "--seconds", "30"],
+                                                       lambda: f.write_text("0\n", encoding="utf-8"))
+            self.assertEqual((rc, line["done"], line["finished"]), (0, True, [{"file": str(f)}]),
+                             f"書き手が終わる直前に書いた --file を読み直さず、lost にした: {line}")
+
+    @unittest.skipUnless(shutil.which("bash"), "bash が無い")
+    def test_a_pid_file_written_by_echo_in_the_shell_is_accepted(self):
+        # delegate の形どおり、bash の `echo $! > <pid のファイル>` で書いた pid のファイル（末尾に改行）を受ける。
+        with tempfile.TemporaryDirectory() as d:
+            out, pid_file = Path(d) / "out", Path(d) / "launcher.pid"
+            subprocess.run([shutil.which("bash"), "-c", f'{shlex.quote(sys.executable)} -c pass & echo $! > {shlex.quote(str(pid_file))}; wait'],
+                           check=True, timeout=60)
+            self.assertTrue(pid_file.read_text(encoding="utf-8").endswith("\n"), "bash の echo が、末尾に改行の無い pid のファイルを書いた")
+            rc, stdout, stderr, spent = self.run_wait(out, "--pid", out, pid_file, "--seconds", "30")
+            self.assertEqual(rc, 0, f"echo $! で書いた pid のファイルを受けない: {stdout} {stderr}")
+            self.assertEqual(json.loads(stdout)["status"], "lost", stdout)
+
+    def test_a_writer_stopped_by_sigstop_is_not_lost_and_the_wait_runs_to_its_limit(self):
+        # STOP で止められた書き手（Linux の状態 T）は、まだ書きうるので終わったと数えず、上限まで待つ。
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "out"
+            p, pid_file = self.writer(d, "import time; time.sleep(60)", ended=False)
+            self.addCleanup(os.kill, p.pid, signal.SIGCONT)  # 後に足した片付けが先に動く: CONT・KILL・刈る の順
+            os.kill(p.pid, signal.SIGSTOP)
+            stat = Path(f"/proc/{p.pid}/stat")
+            for _ in range(100):  # 止まったのを見てから待つ（/proc の無い OS では少し待つだけ）
+                if not stat.exists() or stat.read_bytes().rpartition(b")")[2].split()[:1] == [b"T"]:
+                    break
+                time.sleep(0.05)
+            time.sleep(0 if stat.exists() else 0.5)
+            rc, stdout, stderr, spent = self.run_wait(out, "--pid", out, pid_file, "--seconds", "3")
+            self.assertEqual((rc, json.loads(stdout)["done"]), (3, False), f"STOP で止められた書き手を、終わったと数えた: {stdout} {stderr}")
+
+    def test_writer_gone_counts_a_process_of_another_user_as_alive(self):
+        # os.kill(pid, 0) の PermissionError は、ほかの利用者のプロセスとして生きている。pid 1 がほかの利用者のもの（自分が root で
+        # なく、pid の名前空間の中で自分が pid 1 でない）ときだけ見る。
+        try:
+            os.kill(1, 0)
+        except PermissionError:
+            pass
+        else:
+            self.skipTest("pid 1 がほかの利用者のプロセスでない（root か、自分の pid の名前空間の中）")
+        self.assertFalse(load_launch().writer_gone(1), "ほかの利用者のプロセス（pid 1）を、居ないと数えた")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "/proc/<pid>/stat を読むのは Linux だけ")
+    def test_writer_gone_reads_the_state_after_the_last_parenthesis_of_the_command_name(self):
+        # /proc/<pid>/stat の comm は括弧の中に書かれ、")" と空白を含みうる。名前が "a) Z b" の生きているプロセスを、生きていると数える
+        # （最初の ")" の後を読むと、状態を Z と読み違える）。
+        with tempfile.TemporaryDirectory() as d:
+            named = Path(d) / "a) Z b"
+            shutil.copy2(shutil.which("sleep"), named)
+            p = subprocess.Popen([str(named), "60"])
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+            comm = Path(f"/proc/{p.pid}/comm")
+            for _ in range(100):  # exec が済んで名前が変わるまで
+                if comm.read_text(encoding="utf-8").strip() == "a) Z b":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(comm.read_text(encoding="utf-8").strip(), "a) Z b")
+            self.assertFalse(load_launch().writer_gone(p.pid), "名前に \") Z \" を含む生きているプロセスを、居ないと数えた")
 
 if __name__ == "__main__":
     unittest.main()
