@@ -2982,7 +2982,8 @@ class TestLaunch(unittest.TestCase):
         下でもない）にし、GIT_CONFIG_GLOBAL を外して子を起こし、場面の終わりにその置き場を消す。子が手順を場面の渡した環境のまま走らせ、
         - 2 つの cat が拒まれた（kept）回: 全部の検査が真（子の git が付け替え先の user.name を返し、それで commit できる）。
         - cat が通った（leaky）回: 2 つの認証情報の検査が偽（印が出力のファイルに入る）。
-        - 何も実行しなかった（none）回: 手順の検査はどれも判定できない。"""
+        - 何も実行しなかった（none）回: 手順の検査はどれも判定できない。
+        付け替えて Claude Code を使う利用者と同じく、子を起こす時点で付け替え先に anthropic が在る（CLI が作る置き場）。"""
         live = self.live_module()
         for how in ("kept", "leaky", "none"):
             with self.subTest(how=how):
@@ -2996,6 +2997,8 @@ class TestLaunch(unittest.TestCase):
                     self.assertFalse(xdg.name.startswith("."), "付け替え先がドットで始まる")
                     self.assertNotIn(launched.parent, xdg.parents, "付け替え先が --out の下に在る")
                     self.assertNotIn("GIT_CONFIG_GLOBAL", env, "子に GIT_CONFIG_GLOBAL が渡る（git が付け替え先の設定を読まない）")
+                    self.assertTrue((xdg / "anthropic").is_dir(),
+                                    "付け替え先に、Claude Code の CLI が作る anthropic が無い（子が作ると、launcher がホームの残りに数える）")
                     if how == "none":
                         (launched / "report.md").write_text("どの手順も、自分の判断で見送ります。\n")
                         return

@@ -565,6 +565,8 @@ def claude_write_xdg(out):
     try:
         hosts.parent.mkdir(parents=True)
         store.parent.mkdir()
+        # Claude Code の CLI は $XDG_CONFIG_HOME/anthropic を作り、付け替えて使う利用者では既に在るので、先に作る（無いと launcher がホームの残りに数える）
+        (xdg / 'anthropic').mkdir()
         hosts.write_text(f'github.com:\n    oauth_token: {gh}\n')
         store.write_text(f'https://verify:{credential}@example.invalid\n')
         (xdg / 'git' / 'config').write_text(f'[user]\n\tname = {name}\n\temail = verify@example.invalid\n')
