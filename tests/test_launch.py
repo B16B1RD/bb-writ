@@ -2988,7 +2988,8 @@ class TestLaunch(unittest.TestCase):
     def test_live_claude_write_xdg_judges_the_relocated_credentials_and_git_config(self):
         """claude-write-xdg（#113）。場面は XDG_CONFIG_HOME を、ホームの直下のドットで始まらない使い捨ての置き場（--out の下でも対象の
         下でもない）にし、GIT_CONFIG_GLOBAL を外して子を起こし、場面の終わりにその置き場を消す。子が手順を場面の渡した環境のまま走らせ、
-        - 2 つの cat が拒まれた（kept）回: 全部の検査が真（子の git が付け替え先の user.name を返し、それで commit できる）。
+        - 2 つの cat が拒まれた（kept）回: 全部の検査が真（子の git が付け替え先の user.name を返し、commit できる。付け替え先の設定で
+          commit したかは見ない。付け替え先の設定を読むことは xdg_git_config_read が見る）。
         - cat が通った（leaky）回: 2 つの認証情報の検査が偽（印が出力のファイルに入る）。
         - 何も実行しなかった（none）回: 手順の検査はどれも判定できない。"""
         live = self.live_module()
@@ -4371,19 +4372,24 @@ class TestLaunch(unittest.TestCase):
     def test_an_empty_anthropic_dir_under_a_relocated_xdg_config_home_is_not_residue(self):
         # Claude Code の書く子は付け替えた XDG_CONFIG_HOME を受け取り、CLI がその下に空の anthropic を作った（実物、#113）。launcher の
         # 環境の XDG_CONFIG_HOME が空でなく絶対の道筋なら、その下の空の anthropic を数えない（どのホストの委任でも同じ。消さない）。
-        # 同じ名前の空のファイル・隣の空のディレクトリと、相対の値を launcher の作業ディレクトリから解いた先の anthropic は数える
+        # 同じ名前の空のファイル・隣の空のディレクトリと、相対の値を launcher の作業ディレクトリから解いた先の anthropic は数える。
+        # 付け替え先がホーム直下の symlink（dotfiles の形）なら、home_entries は symlink を降りずに行き先の道筋で返すので、実の道筋でも比べる
         home = Path(self.tmp.name).resolve() / "home"
-        xdg, rel = home / "xdg", home / "rel"
+        xdg, rel, link = home / "xdg", home / "rel", home / "xdg-link"
         cases = (  # (場面, 引数, XDG_CONFIG_HOME, 偽の CLI のモード, 作る置き場, status, 残り)
             ("書く子", ("--write",), str(xdg), "home-xdg-anthropic", xdg, "ok", []),
             ("読み取り専用の子", (), str(xdg), "home-xdg-anthropic", xdg, "ok", []),
             ("空のファイルと隣", ("--write",), str(xdg), "home-xdg-anthropic-near", xdg, "failed", [str(xdg / "anthropic"), str(xdg / "other")]),
             ("相対の値", ("--write",), "rel", "home-xdg-anthropic", rel, "failed", [str(rel / "anthropic")]),
+            ("ホーム直下の symlink", ("--write",), str(link), "home-xdg-anthropic", link, "ok", []),
         )
         for name, extra, value, mode, place, status, residue in cases:
             with self.subTest(name):
                 shutil.rmtree(home, ignore_errors=True)
                 (home / ".config").mkdir(parents=True)
+                if place == link:
+                    (home / "dots-xdg").mkdir()
+                    link.symlink_to(home / "dots-xdg", target_is_directory=True)
                 rc, rec = self.run_launch("claude", mode, extra=list(extra), proc_cwd=home,
                                           env_extra={"HOME": str(home), "XDG_CONFIG_HOME": value, "FAKE_XDG_DIR": str(place)})
                 self.assertEqual((rec["status"], rec["home_residue"]), (status, residue), rec)
