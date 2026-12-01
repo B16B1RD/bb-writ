@@ -142,7 +142,7 @@ class Secret(NamedTuple):
     """認証情報の置き場の表の 1 行: ホームの下の既定の置き場 place と、それを動かす環境変数の並び moves（無ければ空にし、none に
     無いと分かった理由）。scope は拒む子: all（Claude Code の書く子にも読み取り専用の子にも）、read-only（読み取り専用の子にだけ）、
     marked（読み取り専用の子にだけ、XML に認証情報の印があるときだけ）、moved（既定の置き場はほかの拒否〔home_dotfiles・~/.config〕に
-    入るので、移した先だけを読み取り専用の子に拒む）。"""
+    入るので、移した先だけを読み取り専用の子に拒む。行き先がホームの外の symlink である既定の置き場は、home_dotfiles が除くので拒まない）。"""
     place: str
     moves: tuple
     scope: str
@@ -154,7 +154,7 @@ class Secret(NamedTuple):
 # 書く子に渡す環境を許す一覧で絞る形は採らなかった: 読み取り専用の子はすでに許す一覧（READ_ONLY_ENV）で環境を絞っているのに、移した先の
 # ファイルを道筋で読めた（直す前の実物の場面で確かめた）ので、環境を絞るだけでは読みが閉じない。書く子はビルドとテストを動かす役で、
 # 要る変数（言語の道具・プロジェクトの設定）を一覧にできず、絞ると普段の利用が壊れる。
-# 表の行は、launcher が名前で拒む置き場と、それを動かすと出典で確かめた変数（#114 の調査の表 A。そこに無い変数を理由なく足さない）。
+# 表の行は、launcher が名前で拒む置き場と、道具の公式の文書かソースで、その置き場を動かすと確かめた変数（確かめていない変数を足さない）。
 # ホーム直下のドットのファイルや、一覧に無い置き場を動かす変数（PGPASSFILE・REGISTRY_AUTH_FILE・HF_HOME など）は道具の数だけ在り、
 # 並べきれない（moved_secrets の「表に無い変数」の限界）。
 # all の行は Claude Code の書く子にも効く（Codex・Grok の書く子には渡さない）。Claude Code の書く子には、secret_reads が、Git の設定の
@@ -224,7 +224,7 @@ def moved_secrets(env, scopes) -> list[tuple[str, str, Path]]:
     (変数の名前, その値, 置き場) の並び。置き場は綴りと、違えば実の道筋（綴りの拒否は、実の道筋の読みに効かないことがある。#113）で、
     在るもの（綴りは symlink でも）だけ（無い場所を渡すと、sandbox がそこに空の場所を作り、時間切れで止めると残る）。印付きの行（marked）は、
     印のあるファイルだけ。空の値と、列（KUBECONFIG）の空の要素は、無いものとして扱う（gh・docker・kubectl・gpg・npm は空の値で既定に
-    戻った）。~ か ~/ で始まる値は、launcher の家に展開した先（在れば）を出す（道具ごとに解き方が違い、gpg は家に展開し、kubectl は
+    戻った）。~ だけの値と、~/ で始まる値は、launcher の家に展開した先（在れば）を出す（道具ごとに解き方が違い、gpg は家に展開し、kubectl は
     字面のまま開いた。どちらの解き方でも拒む側に倒す。~名前 は展開しない）。ほかの相対の値は先を出さない（gh・docker・kubectl・gpg は
     呼び出しごとの作業ディレクトリから解くので、launcher は先を決められない）。相対の値（~ で始まる値も）の変数は、書く子にも拒む行
     （scope が all）のものだけ、Claude Code の書く子の環境から command が変数ごと外す（相対の CARGO_HOME などは渡る）。
@@ -240,7 +240,8 @@ def moved_secrets(env, scopes) -> list[tuple[str, str, Path]]:
     無い（子の git が読む設定のファイルは git_config_files が子の環境で数える）。GIT_CONFIG_COUNT・GIT_CONFIG_KEY_*・GIT_CONFIG_VALUE_*・
     GIT_CONFIG_PARAMETERS で credential.helper の --file を指す形と、GIT_SSH_COMMAND の -i の鍵は、設定ファイルの中の指定と同じく守らない。
     移した先が、読み取り専用の Codex・Grok の子の対象そのもの（残すもの〔keep〕と同じ道筋は拒まない）。移した先が、Claude Code の書く子に
-    戻す Git の設定の置き場と同じ道筋（同じ道筋が許可と拒否に並ぶ）。移した先の中から外へ張った symlink の行き先。
+    戻す Git の設定の置き場と同じ道筋（同じ道筋が許可と拒否に並ぶ）。移した先の中から外へ張った symlink の行き先。移した先が symlink の
+    連鎖（2 段以上）のとき、綴りと最後の実の道筋だけを拒み、中間の道筋は拒まない。
     Codex・Grok の書く子: launcher はこれらの書く子に読みの拒否を渡しておらず、既定の置き場（~/.ssh など）も読める。移した先だけを
     拒んでも、読める範囲は実質変わらないので、この表では閉じない。"""
     out = []
@@ -410,7 +411,8 @@ def secret_reads(cfg: Path, needed: list[Path], env: dict) -> dict:
     を含む $XDG_CONFIG_HOME そのものと、その下の Git の設定の置き場の credentials だけで、$XDG_CONFIG_HOME/git の中のほかの名前の
     認証情報は読める（~/.config/git と同じ）。XDG_CONFIG_HOME の外の XDG の置き場は、表の行（XDG_DATA_HOME の keyrings）のほかは付け替えに
     そろえない（守らない範囲は moved_secrets）。移した先が対象の中に在ると、その場所は子から読めない（書ける）。$XDG_CONFIG_HOME を拒み、$XDG_CONFIG_HOME/git を戻し、
-    その中の credentials を拒む入れ子が効くことは、Linux（WSL2）の実物の子で確かめ、macOS では確かめていない。"""
+    その中の credentials を拒む入れ子が効くことは、Linux（WSL2）の実物の子で確かめ、macOS では確かめていない。Git の設定の置き場が、ほかの
+    拒む置き場の中を指す symlink だと、その実の道筋を戻す（読み取り専用の Codex の子の「置き場の根なら残さない」に当たる守りは無い）。"""
     xdg = env.get("XDG_CONFIG_HOME")
     conf_git = Path(xdg) / "git" if xdg else Path.home() / ".config" / "git"  # 子の git が読む置き場（git と同じ決め方）
     # 表の変数が移した先（$XDG_CONFIG_HOME も）。moved_secrets は launcher の環境で決める（XDG_CONFIG_HOME は、相対の値を command が外すので
@@ -1343,8 +1345,10 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
             git_dir, why = grok_git_dir(a.cwd)
             if why:
                 return [], env, why
-            # 移した GROK_HOME の bin も、既定の ~/.grok/bin と同じく残す（#114）
-            bins = [Path.home() / ".grok" / "bin", *(p / "bin" for name, _, p in moved_secrets(os.environ, READ_ONLY_SCOPES) if name == "GROK_HOME")]
+            # 移した GROK_HOME の bin も、ディレクトリとして在れば、既定の ~/.grok/bin と同じく残す（#114。在らない bin を残すと、移した
+            # GROK_HOME を丸ごと拒まず、起動の時点の中身を 1 つずつ拒む形になり、起動の後にできたファイルを子が読める）
+            bins = [Path.home() / ".grok" / "bin", *(p / "bin" for name, _, p in moved_secrets(os.environ, READ_ONLY_SCOPES)
+                                                    if name == "GROK_HOME" and (p / "bin").is_dir())]
             keep = [Path(os.path.realpath(shutil.which("grok"))), *bins, Path.home() / ".config" / "git",
                     login / "auth.json", a.cwd, *([git_dir] if git_dir else [])]
             home, profile = grok_home(login, "read-only", [], secret_denies(keep, read_only_env(env)))
