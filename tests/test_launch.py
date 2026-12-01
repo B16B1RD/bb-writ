@@ -7021,6 +7021,81 @@ launch.claude_reads = claude_reads
         for kept in (moved, binary):
             self.assertNotIn(str(kept), rules, f"{kept} を拒む一覧に書いている（本体を実行できない）")
 
+    def grok_home_dir(self):
+        """読み取り専用の Grok の子のテストの偽のホーム（Grok の read-only は /tmp に書けるので、/tmp の外。書けない環境ではテストを飛ばす）。"""
+        d = self.writable_dir(Path.home())
+        self.addCleanup(d.cleanup)
+        self.home = Path(d.name).resolve()
+        return self.home
+
+    def test_a_grok_read_only_child_denies_the_whole_grok_home_when_it_has_no_bin(self):
+        """~/.grok に bin が無い（auth.json などだけ）偽のホームで、読み取り専用の Grok の子に渡る拒否に ~/.grok そのものが入る
+        （在らない ~/.grok/bin を残すものに数えると、~/.grok を中身ごとに拒み、起動の後にできたファイルを子が読める）。bin が在る形では
+        今までどおり、bin は拒まず、ほかの中身（auth.json）を拒む。"""
+        home = self.grok_home_dir()
+        (home / ".grok" / "sessions").mkdir(parents=True)
+        (home / ".grok" / "auth.json").write_text("{}")
+        target = self.grok_target()
+        rc, rec = self.run_launch("grok", cwd=target)
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        self.assertIn(str(home / ".grok"), self.denied_by("grok"), "bin の無い ~/.grok が、丸ごと拒む一覧に無い（中身ごとに拒んでいる）")
+        (home / ".grok" / "bin").mkdir()
+        rc, rec = self.run_launch("grok", cwd=target)
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        denied = self.denied_by("grok")
+        self.assertIn(str(home / ".grok" / "auth.json"), denied, "bin の在る ~/.grok の auth.json を拒んでいない")
+        for kept in (home / ".grok", home / ".grok" / "bin"):
+            self.assertNotIn(str(kept), denied, f"bin の在る ~/.grok で、{kept.name} を拒んでいる（Grok の bin を残せない）")
+
+    def test_a_codex_read_only_child_denies_the_whole_config_dir_when_it_has_no_git_place(self):
+        """~/.config/git が無い偽のホーム（~/.config を含む残すものがほかに無い）で、読み取り専用の Codex の子は ~/.config そのものを
+        拒む（在らない ~/.config/git を残すものに数えると、~/.config を中身ごとに拒み、起動の後にできた名前を子が読める）。
+        ~/.config/git が在る形では今までどおり、~/.config は中身ごとに拒み、~/.config/git は拒まない。"""
+        home = self.home = self.home.resolve()
+        (home / ".config" / "gh").mkdir(parents=True)
+        rc, rec = self.run_launch("codex")
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        rules = fs_rules(json.loads(self.args_file.read_text()))
+        self.assertEqual(rules.get(str(home / ".config")), "deny", f"~/.config/git の無い ~/.config を、丸ごと拒んでいない: {rules}")
+        (home / ".config" / "git").mkdir()
+        rc, rec = self.run_launch("codex")
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        rules = fs_rules(json.loads(self.args_file.read_text()))
+        self.assertEqual(rules.get(str(home / ".config" / "gh")), "deny", rules)
+        for kept in (home / ".config", home / ".config" / "git"):
+            self.assertNotIn(str(kept), rules, f"~/.config/git の在る形で、{kept} を拒む一覧に書いている")
+
+    def test_a_grok_read_only_child_denies_the_whole_config_dir_when_it_has_no_git_place(self):
+        """読み取り専用の Grok の子で、上の Codex のテストと同じこと: ~/.config/git が無く、~/.config を含む残すものがほかに無い偽のホームで、
+        ~/.config そのものを拒む。~/.config/git が在る形では、~/.config は中身ごと（gh は拒み、git は拒まない）。専用ログインが ~/.config の
+        下に在る構成（普段の形）では、その auth.json を残すので、~/.config/git が無くても ~/.config は中身ごとのまま（gh は拒む）。"""
+        home = self.grok_home_dir()
+        (home / ".config" / "gh").mkdir(parents=True)
+        target = self.grok_target()
+        rc, rec = self.run_launch("grok", cwd=target)
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        self.assertIn(str(home / ".config"), self.denied_by("grok"), "~/.config/git の無い ~/.config を、丸ごと拒んでいない")
+        with self.subTest("専用ログインが ~/.config の下"):
+            cfg, nested = self.cfg, home / ".config" / "bb-writ"
+            shutil.copytree(cfg, nested)
+            self.cfg = nested  # launcher の BB_WRIT_CONFIG_DIR と、denied_by が照らす専用ログインの置き場
+            try:
+                rc, rec = self.run_launch("grok", cwd=target)
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                denied = self.denied_by("grok")
+                self.assertIn(str(home / ".config" / "gh"), denied, "専用ログインが ~/.config の下に在る構成で、~/.config/gh を拒んでいない")
+                self.assertNotIn(str(home / ".config"), denied, "専用ログインの auth.json を含む ~/.config を丸ごと拒んでいる")
+            finally:
+                self.cfg = cfg
+                shutil.rmtree(nested)
+        (home / ".config" / "git").mkdir()
+        rc, rec = self.run_launch("grok", cwd=target)
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        denied = self.denied_by("grok")
+        self.assertIn(str(home / ".config" / "gh"), denied, "~/.config/git の在る形で、~/.config/gh を拒んでいない")
+        for kept in (home / ".config", home / ".config" / "git"):
+            self.assertNotIn(str(kept), denied, f"~/.config/git の在る形で、{kept} を拒んでいる")
+
     def test_moved_places_reach_the_read_only_children(self):
         """読み取り専用の子の起動（#114）: 表の変数が移した先を、Claude Code の子の denyRead と Codex・Grok の子の deny に渡す。対象が移した先
         そのものなら、Claude Code の子は、対象が認証情報の置き場そのもののときと同じく起動しない。移した GROK_HOME の下に Grok の本体が
