@@ -778,6 +778,16 @@ def load_launch():
     return launch
 
 
+_MOVED_VARIABLES = []
+
+
+def moved_variables() -> set:
+    """launcher の認証情報の置き場の表（SECRETS）の、置き場を動かす環境変数の名前（読むのはプロセスごとに 1 回）。"""
+    if not _MOVED_VARIABLES:
+        _MOVED_VARIABLES.append({m.name for row in getattr(load_launch(), "SECRETS", ()) for m in row.moves})
+    return _MOVED_VARIABLES[0]
+
+
 def claude_readable(p, fs) -> bool:
     """Claude Code の子の Bash が p を読めるか（読み取り専用の子にも書く子にも使う）。denyRead・allowRead のうち p を含む最も深い規則で決まる
     （同じ深さに両方あるときは拒否に倒すが、実物でどちらが勝つかは確かめていない。テストは、並べないことを別に見る）
@@ -804,6 +814,10 @@ class TestLaunch(unittest.TestCase):
         # 開発機の XDG_CONFIG_HOME を、起こす launcher に渡さない（Claude Code の書く子の拒否と戻しが、それで変わる。#113）。
         # 付け替えを見るテストは env_extra で渡す。patch.dict が止めるときに元へ戻る
         os.environ.pop("XDG_CONFIG_HOME", None)
+        # 開発機の、認証情報の置き場を動かす変数（GNUPGHOME・KUBECONFIG など。launcher の表 SECRETS の変数）も渡さない（拒否が、それで
+        # 変わる。#114）。表から拾うので、行を足せば外れる
+        for name in moved_variables():
+            os.environ.pop(name, None)
         self.tmp = tempfile.TemporaryDirectory()
         t = Path(self.tmp.name)
         self.bin, self.cfg, self.state, self.cwd = t / "bin", t / "cfg", t / "state", t / "repo"
@@ -6726,8 +6740,9 @@ launch.claude_reads = claude_reads
                 self.assertFalse(claude_readable(dots / "credentials", fs), "行き先の credentials を書く子が読める")
 
     def test_a_claude_writer_does_not_start_when_the_relocated_xdg_config_home_holds_what_it_must_read(self):
-        """付け替えた XDG_CONFIG_HOME が、書く子に読ませる場所（対象・作業の記録・launcher の置き場など）そのものか、それを含む場所なら、
-        拒否に読ませる場所が入るので、書く子を起動せず理由を返す（#113）。実の道筋で比べる（symlink の綴りでも同じ）。"""
+        """付け替えた XDG_CONFIG_HOME が、書く子に読ませる場所（対象・作業の記録・Git のディレクトリ）そのものか、それを含む場所なら、
+        拒否に読ませる場所が入るので、書く子を起動せず理由を返す（#113）。実の道筋で比べる（symlink の綴りでも同じ）。launcher の置き場を
+        含むだけなら止めない（ほかの表の変数と同じ。test_a_claude_writer_starts_when_a_moved_place_only_holds_the_launcher_and_reopens_its_scripts）。"""
         t = Path(self.tmp.name).resolve()
         (t / "links").mkdir()
         (t / "links" / "to-tmp").symlink_to(t, target_is_directory=True)
@@ -6735,7 +6750,7 @@ launch.claude_reads = claude_reads
         record = Path(self.work("status", "--dir", str(wt))[1]["note"]["path"]).parent  # 作業の記録の置き場
         self.assertNotIn(record, wt.parents)
         for name, value, cwd in (("対象そのもの", self.cwd, None), ("対象を含む", t, None), ("symlink の綴りで対象を含む", t / "links" / "to-tmp", None),
-                                 ("launcher の置き場", ROOT, None), ("作業の記録そのもの", record, wt), ("作業の記録を含む", record.parent, wt),
+                                 ("作業の記録そのもの", record, wt), ("作業の記録を含む", record.parent, wt),
                                  ("Git の共通ディレクトリそのもの", repo / ".git", wt), ("Git の共通ディレクトリを含む", repo, wt)):
             with self.subTest(name):
                 self.args_file.unlink(missing_ok=True)
@@ -6743,6 +6758,182 @@ launch.claude_reads = claude_reads
                 self.assertEqual((rc, rec["status"]), (2, "unavailable"), rec)
                 self.assertFalse(self.args_file.exists(), "読ませる場所を含む XDG_CONFIG_HOME で、書く子が走った")
                 self.assertIn("XDG_CONFIG_HOME", rec["problems"][0])
+
+    def moved_value(self, m, base: Path):
+        """表の変数 m を base の下へ移した値と、子に拒む置き場（ファイル）の並び。値がそのまま置き場の変数は base/place、値の下の道筋の
+        変数は base の下のその道筋、列の変数（KUBECONFIG）は base/a と base/b。中身は XML の認証情報の印を持つ（印付きの行も拒む形）。"""
+        if m.many:
+            files = [base / "a", base / "b"]
+            value = os.pathsep.join(map(str, files))
+        elif m.under:
+            files, value = [base / m.under], str(base)
+        else:
+            files = [base / "place"]
+            value = str(files[0])
+        for f in files:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("<password>x</password>\n")
+        return value, files
+
+    def test_every_variable_of_the_secrets_table_moves_what_each_child_is_denied(self):
+        """認証情報の置き場の表（SECRETS）の全部の変数について（#114。表から回すので、行を足せば見る）、変数を移した先（ホームの外・
+        ホームの直下のドットでない置き場・一覧に無いドットのディレクトリの下）に向けた launcher の環境で、
+        (a) Claude Code の書く子（secret_reads）の denyRead に、書く子にも拒む行（scope all）の先が入って読めず、読み取り専用の子にだけ拒む
+            行の先は入らずに読める（依存の取得の認証を失わせない）、
+        (b) 読み取り専用の Claude Code の子（claude_reads）の denyRead に、どの行の先も入って読めない（戻したドットのディレクトリの下でも）、
+        (c) 読み取り専用の Codex・Grok の子の拒む一覧（secret_denies）に、どの行の先も（実の道筋で）入る。
+        値の下の道筋の変数（XDG_DATA_HOME の keyrings など）は、値そのものを拒まない。"""
+        from unittest import mock
+        launch = load_launch()
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        rows = [(row, m) for row in launch.SECRETS for m in row.moves]
+        self.assertGreater(len(rows), 30, "表の変数が少なすぎる（表から拾えていない）")
+        for i, (row, m) in enumerate(rows):
+            for where, base in (("ホームの外", t / f"moved-{i}"), ("ホームの直下のドットでない置き場", home / f"moved-{i}"),
+                                ("一覧に無いドットのディレクトリの下", home / f".moved-{i}" / "x")):
+                value, files = self.moved_value(m, base)
+                env = {"HOME": str(home), "BB_WRIT_CONFIG_DIR": str(self.cfg), "BB_WRIT_STATE_DIR": str(self.state), m.name: value}
+                with self.subTest(place=row.place, variable=m.name, where=where), mock.patch.dict(os.environ, env):
+                    writer = launch.secret_reads(launch.config_dir(), [self.cwd], dict(os.environ))
+                    reader = launch.claude_reads(self.cwd, None, launch.read_only_env(dict(os.environ)), False)
+                    denies = [Path(d) for d in launch.secret_denies([self.cwd], launch.read_only_env(dict(os.environ)))]
+                    for f in files:
+                        if row.scope == "all":
+                            self.assertIn(str(f), writer["denyRead"], "書く子にも拒む行の移した先が、書く子の denyRead に無い")
+                            self.assertFalse(claude_readable(f, writer), "書く子にも拒む行の移した先を、書く子が読める")
+                        else:
+                            self.assertNotIn(str(f), writer["denyRead"], "読み取り専用の子にだけ拒む行の移した先が、書く子の denyRead に在る")
+                            self.assertTrue(claude_readable(f, writer), "読み取り専用の子にだけ拒む行の移した先を、書く子が読めない")
+                        self.assertIn(str(f), reader["denyRead"], "移した先が、読み取り専用の Claude Code の子の denyRead に無い")
+                        self.assertFalse(claude_readable(f, reader), "移した先を、読み取り専用の Claude Code の子が読める")
+                        real = Path(os.path.realpath(f))
+                        self.assertTrue(any(d == real or d in real.parents for d in denies),
+                                        "移した先が、読み取り専用の Codex・Grok の子の拒む一覧に無い")
+                    if m.under:
+                        for fs in (writer, reader):
+                            self.assertNotIn(str(base), fs["denyRead"], "値の下の道筋の変数で、値そのものを拒んでいる")
+                        self.assertNotIn(Path(os.path.realpath(base)), denies, "値の下の道筋の変数で、値そのものを拒んでいる")
+
+    def test_the_rows_of_the_secrets_table_say_why_they_have_no_variable(self):
+        """表（SECRETS）の行で、動かす変数の並びが空の行は、無いと分かった理由を持ち、変数の在る行は理由を持たない（理由と並びが食い違わない）。"""
+        for row in load_launch().SECRETS:
+            with self.subTest(place=row.place):
+                self.assertEqual(bool(row.none.strip()), not row.moves, f"{row.place} の行の変数の並びと、無い理由が食い違う: {row}")
+
+    def test_moved_secrets_follows_the_shape_of_each_value(self):
+        """moved_secrets（#114）: KUBECONFIG の列は全部の要素（空の要素は飛ばし、相対の要素は先を出さない）、値の下の道筋の変数は
+        その道筋だけ（値そのものは出さない）、空の値・相対の値（~ で始まる値も。launcher の作業ディレクトリに同じ名前が在っても）・
+        無い先は何も出さない。symlink の先は綴りと実の道筋の両方。印付きの行（NuGet.Config）は印のあるときだけ。書く子の範囲には、
+        読み取り専用の子にだけ拒む行の変数（CARGO_HOME）の先を出さない。"""
+        launch = load_launch()
+        t = Path(self.tmp.name).resolve()
+        a, b = t / "kube" / "a", t / "kube" / "b"
+        data, gpg, link = t / "data", t / "gpg", t / "gpg-link"
+        for f in (a, b, data / "keyrings" / "k", t / "cargo" / "credentials.toml"):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x\n")
+        gpg.mkdir()
+        link.symlink_to(gpg, target_is_directory=True)
+        nuget = {}
+        for how, body in (("marked", "<password>x</password>"), ("plain", "<configuration/>")):
+            nuget[how] = t / f"dotnet-{how}" / ".nuget" / "NuGet" / "NuGet.Config"
+            nuget[how].parent.mkdir(parents=True)
+            nuget[how].write_text(body)
+        old = os.getcwd()
+        os.chdir(t)  # 相対の値が launcher の作業ディレクトリから解ければ在る形
+        self.addCleanup(os.chdir, old)
+        sep = os.pathsep
+        cases = (("KUBECONFIG の列", {"KUBECONFIG": f"{a}{sep}{sep}{b}{sep}"}, [a, b]),
+                 ("相対の要素まじりの KUBECONFIG", {"KUBECONFIG": f"{a}{sep}kube/b"}, [a]),
+                 ("値の下の道筋", {"XDG_DATA_HOME": str(data)}, [data / "keyrings"]),
+                 ("空の値", {"GNUPGHOME": ""}, []), ("相対の値", {"GNUPGHOME": "gpg"}, []), ("~ で始まる値", {"GNUPGHOME": "~/gpg"}, []),
+                 ("無い先", {"GNUPGHOME": str(t / "none")}, []), ("symlink の先", {"GNUPGHOME": str(link)}, [link, gpg]),
+                 ("印のある NuGet.Config", {"DOTNET_CLI_HOME": str(nuget["marked"].parents[2])}, [nuget["marked"]]),
+                 ("印の無い NuGet.Config", {"DOTNET_CLI_HOME": str(nuget["plain"].parents[2])}, []),
+                 ("読み取り専用の子にだけ拒む行", {"CARGO_HOME": str(t / "cargo")}, [t / "cargo" / "credentials.toml"]))
+        for name, env, want in cases:
+            with self.subTest(name):
+                got = [p for _, _, p in launch.moved_secrets(env, launch.READ_ONLY_SCOPES)]
+                self.assertEqual(sorted(map(str, got)), sorted(map(str, want)), f"{name} の移した先が違う")
+                for n, value, _ in launch.moved_secrets(env, launch.READ_ONLY_SCOPES):
+                    self.assertEqual(value, env[n], "移した先に添える変数の名前と値が、環境と違う")
+        with self.subTest("書く子の範囲"):
+            self.assertEqual(launch.moved_secrets({"CARGO_HOME": str(t / "cargo")}, launch.WRITE_SCOPES), [],
+                             "読み取り専用の子にだけ拒む行の変数の先を、書く子の範囲に出した")
+            self.assertEqual([p for _, _, p in launch.moved_secrets({"GNUPGHOME": str(gpg)}, launch.WRITE_SCOPES)], [gpg])
+
+    def test_a_claude_writer_keeps_the_moved_variables_and_drops_the_relative_ones(self):
+        """Claude Code の書く子の環境（#114）: 表の変数は、移した先を拒んだうえで渡したまま（空の値も）。書く子にも拒む行の変数の
+        相対の値（~ で始まる値も）は外す（外すと子の道具は既定の置き場を見て、そこは拒否に入る）。KUBECONFIG は、並びのどれかが
+        相対なら変数ごと外し、絶対の要素の先は拒む。読み取り専用の子にだけ拒む行の変数（CARGO_HOME）は、相対の値でも渡す。"""
+        t = Path(self.tmp.name).resolve()
+        gpg, kube = t / "gpg", t / "kube"
+        gpg.mkdir()
+        kube.write_text("x\n")
+        moved = {"GNUPGHOME": str(gpg), "DOCKER_CONFIG": "rel/docker", "NETRC": "~/netrc", "KUBECONFIG": f"{kube}{os.pathsep}rel/k",
+                 "CARGO_HOME": "rel/cargo", "AWS_CONFIG_FILE": ""}
+        rc, rec = self.run_launch("claude", extra=["--write"], env_extra=moved)
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        names = set(json.loads(Path(str(self.args_file) + ".allenv").read_text()))
+        # assertIn・assertNotIn は落ちたときに環境の名前の全部をログに出すので、真偽で見る
+        for name in ("GNUPGHOME", "CARGO_HOME", "AWS_CONFIG_FILE"):
+            self.assertTrue(name in names, f"書く子に {name} が渡っていない")
+        for name in ("DOCKER_CONFIG", "NETRC", "KUBECONFIG"):
+            self.assertFalse(name in names, f"相対の値の {name} が、書く子に渡っている")
+        fs = self.claude_fs()
+        for place in (gpg, kube):
+            self.assertIn(str(place), fs["denyRead"], f"移した先 {place.name} が、書く子の denyRead に無い")
+        self.assertFalse([r for r in fs["denyRead"] + fs["allowRead"] if not os.path.isabs(r)], f"相対の道筋が規則に在る: {fs}")
+
+    def test_a_claude_writer_does_not_start_when_a_moved_place_holds_what_it_must_read(self):
+        """表の変数が移した先が、書く子に読ませる場所（対象・作業の記録・Git のディレクトリ）そのものか、それを含むなら、拒否に読ませる
+        場所が入るので、書く子を起動せず、理由に変数の名前を出す（#114。XDG_CONFIG_HOME と同じ）。KUBECONFIG の列の 1 つの要素でも同じ。"""
+        t = Path(self.tmp.name).resolve()
+        repo, wt = self.worktree("moved-needed")
+        record = Path(self.work("status", "--dir", str(wt))[1]["note"]["path"]).parent
+        (t / "kube-a").write_text("x\n")
+        for name, var, value, cwd in (("GNUPGHOME が対象を含む", "GNUPGHOME", t, None),
+                                      ("KUBECONFIG の要素が対象そのもの", "KUBECONFIG", f"{t / 'kube-a'}{os.pathsep}{self.cwd}", None),
+                                      ("DOCKER_CONFIG が作業の記録そのもの", "DOCKER_CONFIG", record, wt),
+                                      ("CLAUDE_CONFIG_DIR が Git の共通ディレクトリを含む", "CLAUDE_CONFIG_DIR", repo, wt)):
+            with self.subTest(name):
+                self.args_file.unlink(missing_ok=True)
+                rc, rec = self.run_launch("claude", extra=["--write"], cwd=cwd, env_extra={var: str(value)})
+                self.assertEqual((rc, rec["status"]), (2, "unavailable"), rec)
+                self.assertFalse(self.args_file.exists(), f"読ませる場所を含む {var} で、書く子が走った")
+                self.assertIn(var, rec["problems"][0])
+
+    def test_a_claude_writer_starts_when_a_moved_place_only_holds_the_launcher_and_reopens_its_scripts(self):
+        """表の変数が移した先が launcher 自身の置き場を含むだけ（CLAUDE_CONFIG_DIR を移した先にプラグインが入っている形）なら、書く子を
+        起動し、既定の ~/.claude と同じく、launcher の scripts を allowRead に戻す（#114。XDG_CONFIG_HOME も同じ）。"""
+        scripts = os.path.realpath(ROOT / "scripts")
+        for var in ("CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME"):
+            with self.subTest(var):
+                rc, rec = self.run_launch("claude", extra=["--write"], env_extra={var: str(ROOT)})
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                fs = self.claude_fs()
+                self.assertIn(str(ROOT), fs["denyRead"], f"launcher の置き場を含む {var} の先が、denyRead に無い")
+                self.assertIn(scripts, fs["allowRead"], f"{var} の先の下の launcher の scripts が、allowRead に戻っていない")
+                self.assertTrue(claude_readable(Path(scripts) / "work.py", fs))
+
+    def test_moved_places_reach_the_read_only_children(self):
+        """読み取り専用の子の起動（#114）: 表の変数が移した先を、Claude Code の子の denyRead と Codex の子の deny に渡す。対象が移した先
+        そのものなら、Claude Code の子は、対象が認証情報の置き場そのもののときと同じく起動しない。"""
+        t = Path(self.tmp.name).resolve()
+        gpg = t / "gpg"
+        gpg.mkdir()
+        rc, rec = self.run_launch("claude", env_extra={"GNUPGHOME": str(gpg)})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        self.assertIn(str(gpg), self.claude_fs()["denyRead"], "移した先が、読み取り専用の Claude Code の子の denyRead に無い")
+        rc, rec = self.run_launch("codex", env_extra={"GNUPGHOME": str(gpg)})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        self.assertEqual(fs_rules(json.loads(self.args_file.read_text())).get(str(gpg)), "deny", "移した先が、読み取り専用の Codex の子の deny に無い")
+        self.args_file.unlink()
+        rc, rec = self.run_launch("claude", env_extra={"GNUPGHOME": str(self.cwd)})
+        self.assertEqual((rc, rec["status"]), (2, "unavailable"), rec)
+        self.assertFalse(self.args_file.exists(), "対象が移した先そのものなのに、読み取り専用の Claude Code の子が走った")
+        self.assertIn("認証情報の置き場そのもの", rec["problems"][0])
 
     def test_grok_read_only_denies_the_credential_places_keeps_what_it_runs_and_gets_a_narrow_env(self):
         # 読み取り専用の Grok の子は、ホームの認証情報の置き場を読め、親の環境（SSH_AUTH_SOCK・トークン）がそのまま渡っていた（#43）。
