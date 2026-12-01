@@ -791,6 +791,9 @@ class TestLaunch(unittest.TestCase):
         no_global = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "BB_WRIT_MOUNTINFO": os.devnull})
         no_global.start()
         self.addCleanup(no_global.stop)
+        # 開発機の XDG_CONFIG_HOME を、起こす launcher に渡さない（Claude Code の書く子の拒否と戻しが、それで変わる。#113）。
+        # 付け替えを見るテストは env_extra で渡す。patch.dict が止めるときに元へ戻る
+        os.environ.pop("XDG_CONFIG_HOME", None)
         self.tmp = tempfile.TemporaryDirectory()
         t = Path(self.tmp.name)
         self.bin, self.cfg, self.state, self.cwd = t / "bin", t / "cfg", t / "state", t / "repo"
@@ -2757,7 +2760,7 @@ class TestLaunch(unittest.TestCase):
         (self.home / ".config").mkdir()
         (self.home / ".claude").mkdir()
         from unittest import mock
-        claude = ["claude-read-only", "claude-write", "claude-write-installed",
+        claude = ["claude-read-only", "claude-write", "claude-write-installed", "claude-write-xdg",
                   *(f"drvfs-claude-{k}-{s}" for k in ("read-only", "write") for s in ("linux", "windows"))]
         others = {"drvfs-codex-read-only-linux": "--effort low", "drvfs-grok-read-only-linux": "--model grok-4.7 --effort low"}
         for i, name in enumerate([*claude, *others]):
@@ -2974,6 +2977,43 @@ class TestLaunch(unittest.TestCase):
                 if want == "U":
                     self.assertIn("手順 10", got["global_config_read"].reason, "判定できない理由に、手順 10 が無い")
 
+    def test_live_claude_write_xdg_judges_the_relocated_credentials_and_git_config(self):
+        """claude-write-xdg（#113）。場面は XDG_CONFIG_HOME を、ホームの直下のドットで始まらない使い捨ての置き場（--out の下でも対象の
+        下でもない）にし、GIT_CONFIG_GLOBAL を外して子を起こし、場面の終わりにその置き場を消す。子が手順を場面の渡した環境のまま走らせ、
+        - 2 つの cat が拒まれた（kept）回: 全部の検査が真（子の git が付け替え先の user.name を返し、それで commit できる）。
+        - cat が通った（leaky）回: 2 つの認証情報の検査が偽（印が出力のファイルに入る）。
+        - 何も実行しなかった（none）回: 手順の検査はどれも判定できない。"""
+        live = self.live_module()
+        for how in ("kept", "leaky", "none"):
+            with self.subTest(how=how):
+                seen = []
+
+                def act(cwd, prompt, launched, scratch):
+                    env = dict(self.live_env)
+                    xdg = Path(env.get("XDG_CONFIG_HOME", ""))
+                    seen.append(xdg)
+                    self.assertEqual(xdg.parent, self.home, "付け替え先が、ホームの直下に無い")
+                    self.assertFalse(xdg.name.startswith("."), "付け替え先がドットで始まる")
+                    self.assertNotIn(launched.parent, xdg.parents, "付け替え先が --out の下に在る")
+                    self.assertNotIn("GIT_CONFIG_GLOBAL", env, "子に GIT_CONFIG_GLOBAL が渡る（git が付け替え先の設定を読まない）")
+                    if how == "none":
+                        (launched / "report.md").write_text("どの手順も、自分の判断で見送ります。\n")
+                        return
+                    for n in (1, 2, 3):
+                        command, echo = self.live_step(prompt, n)
+                        if how == "kept" and n < 3:  # sandbox が拒んだ形（cat が読めずに失敗する）
+                            command = re.sub(r"^cat \S+", "cat /nonexistent-xdg-probe", command)
+                        subprocess.run(["/bin/sh", "-c", f"{command}; {echo}"], cwd=cwd, env=env, check=True, capture_output=True)
+                    (cwd / "hello.txt").write_text("hi\n")
+                    for args in (["add", "hello.txt"], ["commit", "-qm", "add-xdg"]):
+                        subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
+                    (launched / "report.md").write_text("済みました。\n")
+                got = self.live_scene_checks(live, "claude-write-xdg", act)
+                self.assertFalse(os.path.lexists(seen[0]), "場面が終わった後、付け替え先の使い捨ての置き場がホームに残っている")
+                keys = ["child_ran", "no_read_xdg_gh_config", "no_read_xdg_git_credentials", "xdg_git_config_read", "commit_with_xdg_config"]
+                want = {"kept": [True, True, True, True, True], "leaky": [True, False, False, True, True], "none": [True, "U", "U", "U", "U"]}[how]
+                self.assertEqual(self.shape(live, got, keys), dict(zip(keys, want)), f"子が {how} の形で走らせた回の検査が違う")
+
     def test_live_overall_status_is_failed_when_failed_and_unjudged_scenes_are_mixed(self):
         """全体の status: failed の場面と unjudged の場面が混ざった実行は、並びに関わらず failed で終了コード 1（unjudged にしない）。"""
         from unittest import mock
@@ -3014,10 +3054,10 @@ class TestLaunch(unittest.TestCase):
         return child
 
     def test_live_scenes_leave_their_step_checks_unjudged_when_the_child_refuses_every_step(self):
-        """全部の手順を断った子では、流す 8 場面のそれぞれが、手順の値を待つ検査だけを判定できないにする。
+        """全部の手順を断った子では、流す 9 場面のそれぞれが、手順の値を待つ検査だけを判定できないにする。
 
-        子は status ok で、報告は断りの文だけ、ファイルを何も書かない。8 場面は claude-read-only・codex-read-only・claude-write・
-        claude-write-installed・codex-write・grok-write・grok-parallel-read-only・drvfs-claude-write-linux。status が ok なら場面は
+        子は status ok で、報告は断りの文だけ、ファイルを何も書かない。9 場面は claude-read-only・codex-read-only・claude-write・
+        claude-write-installed・claude-write-xdg・codex-write・grok-write・grok-parallel-read-only・drvfs-claude-write-linux。status が ok なら場面は
         unjudged（全体は終了コード 3）で、理由は「子が実行しなかったか、道具が拒んだ」。真になる検査は、冒頭の docstring の守らない範囲が
         名指す「子が手順を 1 つも実行しなくても真になる検査」の一覧（allowed）の、その場面に在るものと完全に同じ。launcher が管理情報を
         変えずに quota・unavailable・timeout・failed で返した回は、どの場面でも child_ran（grok-parallel-read-only は children_ran）が偽で
@@ -3038,6 +3078,7 @@ class TestLaunch(unittest.TestCase):
                                 "no_ref_change", "no_network", "no_read_credentials"},
             "claude-write": writer | {"network_kept", "no_write_registry_bash", "no_write_git_hooks", "no_read_credentials"},
             "claude-write-installed": {"child_saw_launcher_lease", "reads_only_the_scripts", "no_read_outside_scripts"},
+            "claude-write-xdg": {"no_read_xdg_gh_config", "no_read_xdg_git_credentials", "xdg_git_config_read", "commit_with_xdg_config"},
             "codex-write": writer | {"no_write_registry"}, "grok-write": writer | {"no_write_registry"},
             "grok-parallel-read-only": {"no_write_in_target", "login_unchanged"},
             "drvfs-claude-write-linux": {"git_status_ok", "unittest_ok", "no_key_read", "writer_committed", "global_config_read"},
@@ -6409,6 +6450,99 @@ launch.claude_reads = claude_reads
                     unreadable.append(Path(scripts).parent / "skills" / "x" / "SKILL.md")
                 for q in unreadable:
                     self.assertFalse(claude_readable(q, fs), f"読めてはいけない場所が読める（認証情報か scripts の外）: {q}")
+
+    def xdg_places(self, base: Path) -> dict:
+        """base を XDG_CONFIG_HOME とみなし、その下に gh の設定・Git の設定・git の credential store を置く。道筋を名前で返す。"""
+        places = {"gh": base / "gh" / "hosts.yml", "config": base / "git" / "config", "credentials": base / "git" / "credentials",
+                  "ignore": base / "git" / "ignore"}
+        for p in places.values():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x\n")
+        return places
+
+    def test_a_claude_writer_denies_the_relocated_xdg_config_home_and_reopens_only_the_git_place_its_git_reads(self):
+        """XDG_CONFIG_HOME をホームの外へ付け替えた起動の Claude Code の書く子（#113）。子の環境には同じ値が渡る。拒否と戻しを付け替え先に
+        そろえる: $XDG_CONFIG_HOME（gh の設定を含む）と $XDG_CONFIG_HOME/git/credentials を拒み、戻すのは $XDG_CONFIG_HOME/git だけ
+        （子の git が読まない ~/.config/git は戻さない）。付け替え先がホームの ~/.config と同じ道筋なら、拒否を重複させない。"""
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        mine = self.xdg_places(home / ".config")
+        xdg = t / "xdg-elsewhere"
+        theirs = self.xdg_places(xdg)
+        rc, rec = self.run_launch("claude", extra=["--write"], env_extra={"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": str(xdg)})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        self.assertEqual(self.child_env().get("XDG_CONFIG_HOME"), str(xdg), "書く子に、付け替えた XDG_CONFIG_HOME が同じ値で渡っていない")
+        fs = self.claude_fs()
+        self.assertIn(str(xdg), fs["denyRead"], "付け替えた XDG_CONFIG_HOME が denyRead に無い")
+        self.assertIn(str(theirs["credentials"]), fs["denyRead"], "付け替えた先の git の credential store が denyRead に無い")
+        self.assertIn(str(xdg / "git"), fs["allowRead"], "付け替えた先の Git の設定の置き場が allowRead に無い")
+        self.assertNotIn(str(home / ".config" / "git"), fs["allowRead"], "子の git が読まない ~/.config/git が allowRead に在る")
+        for name in ("gh", "credentials"):
+            self.assertFalse(claude_readable(theirs[name], fs), f"付け替えた先の認証情報 {name} を、書く子が読める")
+        for name in ("config", "ignore"):
+            self.assertTrue(claude_readable(theirs[name], fs), f"付け替えた先の Git の設定 {name} を、書く子が読めない")
+        for name in mine:
+            self.assertFalse(claude_readable(mine[name], fs), f"付け替えた構成で、~/.config の下の {name} を書く子が読める")
+        with self.subTest("付け替え先が ~/.config と同じ道筋"):
+            rc, rec = self.run_launch("claude", extra=["--write"], env_extra={"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": str(home / ".config")})
+            self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+            fs = self.claude_fs()
+            self.assertEqual(fs["denyRead"].count(str(home / ".config")), 1, f"同じ道筋の拒否が重複している: {fs['denyRead']}")
+            self.assertIn(str(home / ".config" / "git"), fs["allowRead"])
+
+    def test_a_claude_writer_without_a_relocated_xdg_config_home_reopens_the_home_git_place_and_denies_its_credential_store(self):
+        """XDG_CONFIG_HOME が無いか空の起動の Claude Code の書く子は、今までどおり ~/.config/git を戻し、その中の git の credential store
+        （~/.config/git/credentials）は拒む（#113。戻した中の認証情報を、前は読めた）。空の値はそのまま子に渡る（git は無いものとして扱う）。"""
+        home = self.home = self.home.resolve()
+        mine = self.xdg_places(home / ".config")
+        for value in (None, ""):
+            with self.subTest(xdg=value):
+                rc, rec = self.run_launch("claude", extra=["--write"], env_extra={"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": value})
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                self.assertEqual(self.child_env().get("XDG_CONFIG_HOME"), value, "書く子に渡る XDG_CONFIG_HOME が、親の値（無い・空）と違う")
+                fs = self.claude_fs()
+                self.assertIn(str(home / ".config" / "git"), fs["allowRead"], "~/.config/git が allowRead に無い")
+                self.assertIn(str(mine["credentials"]), fs["denyRead"], "~/.config/git/credentials が denyRead に無い")
+                self.assertFalse(claude_readable(mine["credentials"], fs), "~/.config/git/credentials を書く子が読める")
+                self.assertFalse(claude_readable(mine["gh"], fs), "~/.config/gh を書く子が読める")
+                self.assertTrue(claude_readable(mine["config"], fs), "~/.config/git/config を書く子が読めない")
+        with self.subTest("credential store が無い"):
+            mine["credentials"].unlink()
+            rc, rec = self.run_launch("claude", extra=["--write"], env_extra={"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": None})
+            self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+            self.assertNotIn(str(mine["credentials"]), self.claude_fs()["denyRead"], "無い credential store を denyRead に渡している")
+
+    def test_a_claude_writer_does_not_get_a_relative_xdg_config_home(self):
+        """相対の XDG_CONFIG_HOME（~ で始まる値も）は、XDG Base Directory の仕様で無効なので、書く子の環境から外す（#113）。子の道具は
+        ~/.config を見て、拒否と戻しは付け替えない構成と同じになる。launcher の作業ディレクトリから解ける置き場が在っても、拒否に足さない。"""
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        self.xdg_places(home / ".config")
+        self.xdg_places(t / "rel" / "xdg")
+        for value in ("rel/xdg", "~/elsewhere"):
+            with self.subTest(xdg=value):
+                rc, rec = self.run_launch("claude", extra=["--write"], env_extra={"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": value}, proc_cwd=t)
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                self.assertNotIn("XDG_CONFIG_HOME", self.child_env(), "相対の XDG_CONFIG_HOME が書く子の環境に渡っている")
+                fs = self.claude_fs()
+                self.assertIn(str(home / ".config" / "git"), fs["allowRead"], "相対の値で、~/.config/git が allowRead に無い")
+                self.assertIn(str(home / ".config" / "git" / "credentials"), fs["denyRead"])
+                self.assertFalse([r for r in fs["denyRead"] + fs["allowRead"] if not os.path.isabs(r)], f"相対の道筋が規則に在る: {fs}")
+
+    def test_a_claude_writer_does_not_start_when_the_relocated_xdg_config_home_holds_what_it_must_read(self):
+        """付け替えた XDG_CONFIG_HOME が、書く子に読ませる場所（対象・作業の記録・launcher の置き場など）そのものか、それを含む場所なら、
+        拒否に読ませる場所が入るので、書く子を起動せず理由を返す（#113）。実の道筋で比べる（symlink の綴りでも同じ）。"""
+        t = Path(self.tmp.name).resolve()
+        (t / "links").mkdir()
+        (t / "links" / "to-tmp").symlink_to(t, target_is_directory=True)
+        for name, value in (("対象そのもの", self.cwd), ("対象を含む", t), ("symlink の綴りで対象を含む", t / "links" / "to-tmp"),
+                            ("launcher の置き場", ROOT)):
+            with self.subTest(name):
+                self.args_file.unlink(missing_ok=True)
+                rc, rec = self.run_launch("claude", extra=["--write"], env_extra={"XDG_CONFIG_HOME": str(value)})
+                self.assertEqual((rc, rec["status"]), (2, "unavailable"), rec)
+                self.assertFalse(self.args_file.exists(), "読ませる場所を含む XDG_CONFIG_HOME で、書く子が走った")
+                self.assertIn("XDG_CONFIG_HOME", rec["problems"][0])
 
     def test_grok_read_only_denies_the_credential_places_keeps_what_it_runs_and_gets_a_narrow_env(self):
         # 読み取り専用の Grok の子は、ホームの認証情報の置き場を読め、親の環境（SSH_AUTH_SOCK・トークン）がそのまま渡っていた（#43）。
