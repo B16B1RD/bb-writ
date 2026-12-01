@@ -142,7 +142,8 @@ class Secret(NamedTuple):
     """認証情報の置き場の表の 1 行: ホームの下の既定の置き場 place と、それを動かす環境変数の並び moves（無ければ空にし、none に
     無いと分かった理由）。scope は拒む子: all（Claude Code の書く子にも読み取り専用の子にも）、read-only（読み取り専用の子にだけ）、
     marked（読み取り専用の子にだけ、XML に認証情報の印があるときだけ）、moved（既定の置き場はほかの拒否〔home_dotfiles・~/.config〕に
-    入るので、移した先だけを読み取り専用の子に拒む。行き先がホームの外の symlink である既定の置き場は、home_dotfiles が除くので拒まない）。"""
+    入るので、移した先だけを読み取り専用の子に拒む。ホーム直下の .npmrc・.terraformrc がホームの外への symlink だと、読み取り専用の Codex・Grok の子の拒否に
+    行き先が入らない〔home_dotfiles が除く〕）。"""
     place: str
     moves: tuple
     scope: str
@@ -412,7 +413,7 @@ def secret_reads(cfg: Path, needed: list[Path], env: dict) -> dict:
     認証情報は読める（~/.config/git と同じ）。XDG_CONFIG_HOME の外の XDG の置き場は、表の行（XDG_DATA_HOME の keyrings）のほかは付け替えに
     そろえない（守らない範囲は moved_secrets）。移した先が対象の中に在ると、その場所は子から読めない（書ける）。$XDG_CONFIG_HOME を拒み、$XDG_CONFIG_HOME/git を戻し、
     その中の credentials を拒む入れ子が効くことは、Linux（WSL2）の実物の子で確かめ、macOS では確かめていない。Git の設定の置き場が、ほかの
-    拒む置き場の中を指す symlink だと、その実の道筋を戻す（読み取り専用の Codex の子の「置き場の根なら残さない」に当たる守りは無い）。"""
+    拒む置き場そのものか、その中を指す symlink だと、その実の道筋を戻す（読み取り専用の Codex の子の「置き場の根なら残さない」に当たる守りは無い）。"""
     xdg = env.get("XDG_CONFIG_HOME")
     conf_git = Path(xdg) / "git" if xdg else Path.home() / ".config" / "git"  # 子の git が読む置き場（git と同じ決め方）
     # 表の変数が移した先（$XDG_CONFIG_HOME も）。moved_secrets は launcher の環境で決める（XDG_CONFIG_HOME は、相対の値を command が外すので

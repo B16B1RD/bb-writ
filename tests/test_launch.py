@@ -6871,7 +6871,7 @@ launch.claude_reads = claude_reads
 
     def test_moved_secrets_follows_the_shape_of_each_value(self):
         """moved_secrets（#114）: KUBECONFIG の列は全部の要素（空の要素は飛ばし、相対の要素は先を出さない）、値の下の道筋の変数は
-        その道筋だけ（値そのものは出さない）、空の値・相対の値（~名前 で始まる値も。launcher の作業ディレクトリに同じ名前が在っても）・
+        その道筋だけ（値そのものは出さない）、空の値・相対の値（launcher の作業ディレクトリに同じ名前が在っても）・~名前 で始まる値・
         無い先は何も出さない。~ だけの値と、~/ で始まる値は、launcher の家に展開した先を出す（gpg は家に展開し、kubectl は字面のまま開いたので、
         どちらの解き方でも拒む側に倒す。~名前 は展開しない）。symlink の先は綴りと実の道筋の両方で、行き先の無い symlink は綴りだけ。
         印付きの行（NuGet.Config）は印のあるときだけ。書く子の範囲には、読み取り専用の子にだけ拒む行の変数（CARGO_HOME）の先を出さない。"""
