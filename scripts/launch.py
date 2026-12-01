@@ -493,21 +493,21 @@ def cli_place(p: Path) -> bool:
     """子の CLI（Claude Code）が、CLAUDE_CONFIG_DIR に関わらずホームに作る自分の置き場の、中身の空のディレクトリか。
     ~/.claude の直下（名前は問わない。2.1.309 の ssh、2.1.327 の bridge-spawn・child-logs・daemon・file-history。使った機能で変わり、
     名前の一覧は完成しない）と ~/.config/anthropic、launcher の環境の XDG_CONFIG_HOME が空でなく絶対の道筋なら $XDG_CONFIG_HOME/anthropic
-    （Claude Code の書く子は付け替えた XDG_CONFIG_HOME を受け取り、CLI がその下に作る。#113。綴りか実の道筋が一致すれば数えない。相対の値は Claude Code の書く子からは command が外すので数える）。
+    （Claude Code の書く子は付け替えた XDG_CONFIG_HOME を受け取り、CLI がその下に作る。#113。相対の値は Claude Code の書く子からは command が外すので数える）。
     子のコマンドは本物の ~/.claude に書けない（Claude Code の子は sandbox の中だけ、
     Codex・Grok の子は拒否。2026-11-18）ので、ここの空のディレクトリは CLI 自身のもので、.bash_profile のようにほかの道具が読む場所でもない。
     数えないだけで消さない（次の起動でも使われ、並行する別の委任の子と競う）。どのホストの委任でも同じ（並行する Claude Code の子が作ったものを見る）。
-    空のファイルと、空の ~/.claude そのものは数える。symlink は home_entries がもともと見ず、~/.claude が symlink ならその下も見ない。
+    空のファイルと、空の ~/.claude そのものは数える。3 つの置き場は実の道筋で比べる。home_entries は symlink を降りないが、~/.claude・
+    ~/.config・付け替え先がホーム直下のディレクトリへの symlink なら、その行き先を実の名前で見る（行き先がホームの外なら見ない）。
     HOME が空のときは、ここ（Python）はホームを / と読み、子の CLI と一致しない（Node は空と読む）。"""
     home = Path.home()
     if not p.is_dir():
         return False
     xdg = os.environ.get("XDG_CONFIG_HOME")
-    if p.parent == home / ".claude" or p == home / ".config" / "anthropic":
-        return True
-    # 付け替え先がホーム直下の symlink なら、home_entries は行き先の道筋で返すので、実の道筋でも比べる（綴りの比べは、HOME が symlink のときに要る）
-    place = Path(xdg) / "anthropic" if xdg and os.path.isabs(xdg) else None
-    return place is not None and (p == place or os.path.realpath(p) == os.path.realpath(place))
+    # 実の道筋で比べる（置き場がホーム直下のディレクトリへの symlink なら、home_entries はその行き先を実の名前で見る）
+    real = os.path.realpath
+    return (real(p.parent) == real(home / ".claude") or real(p) == real(home / ".config" / "anthropic")
+            or bool(xdg) and os.path.isabs(xdg) and real(p) == real(Path(xdg) / "anthropic"))
 
 
 # 書く子が書けた作業場所で動かす git の頭。git status・ls-files が設定から走らせる core.fsmonitor を外す（コマンド行の -c は、
