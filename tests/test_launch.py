@@ -9680,7 +9680,7 @@ class TestWait(unittest.TestCase):
         # 待ちの終わりの知らせで起こし直される（前景の待ちの 4 割余りが、何も終わらずに返る空振りだった。#116）。非対話（claude -p）では
         # 起こし直されないので、指揮者が自分で run_in_background を付けると、途中の文が結果になって終わる。
         # delegate の「`--wait` の結果の読み方」の箇条（`- ` で始まる 1 行。conduct・explore がこの名前で指す）が、次の目印の句を言うことを見る:
-        # 背景に回った結果の見分け方、同じ待ちをもう 1 つ起こさない、待つものを書いて返答を終える、起こし直された後に出力のファイルの 1 行を読む、
+        # 背景に回った結果の見分け方、同じ子の組を待つ待ちをもう 1 つ起こさない、待つものを書いて返答を終える、起こし直された後に出力のファイルの 1 行を読む、
         # 非対話ではいつも 1 行の JSON で返ってくり返す（約 N 秒は --wait の非対話の既定）、背景に回った結果を見ずに返答を終えない。
         # 「`run_in_background` を自分では付けない」は、launcher を待つ箇条にあることを見る。
         # 守らない範囲: 句の周りの文の意味（打ち消す文を足す書き換え）、2 つの形のどちらの箇条からもこの箇条を指すか、
@@ -9689,13 +9689,18 @@ class TestWait(unittest.TestCase):
         unattended = load_launch().default_wait_seconds({})
         bullets = [line for line in text.splitlines() if line.startswith("- `--wait` の結果の読み方")]
         self.assertEqual(len(bullets), 1, "skills/delegate/SKILL.md に「- `--wait` の結果の読み方」で始まる箇条が 1 つでない")
-        for phrase in ("`moved to the background` を含む道具の結果", "同じ待ちをもう 1 つ起こさない",
+        for phrase in ("`moved to the background` を含む道具の結果", "同じ子の組を待つ待ちをもう 1 つ起こさない",
                        "何の終わりを待っているかを 1〜2 行だけ書いて返答を終える", "知らせが示す出力のファイルの 1 行の JSON を読んで",
                        f"非対話の実行では、launcher が約 {unattended} 秒で返すので、いつもこちらになる",
                        "背景に回ったという結果を見ていないのに、待つために返答を終えない"):
             self.assertTrue(phrase in bullets[0], f"skills/delegate/SKILL.md の「`--wait` の結果の読み方」の箇条が「{phrase}」と言わない")
         own = "`--seconds` を渡さずに既定のまま呼び、`run_in_background` を自分では付けない"
         self.assertTrue(own in text, f"skills/delegate/SKILL.md が、指揮者は --wait に「{own}」と言わない")
+        # 起こし直された指揮者に Claude Code が報告を渡す道具を案内すると、文だけの返答は呼んだセッションに届かない。入口の決まり
+        # 「文で書いて止まる」の 3 か所（入口・指揮者の定義・探索の入口）が、案内された道具で渡すことを同じ文で言うことを見る。
+        handback = "Claude Code が、最後の報告を渡す道具（2.1.333 では `SubagentHandback`）を案内したら、その文の全部をその道具で渡す"
+        for path in ("skills/bb-writ/SKILL.md", "agents/conductor.md", "skills/unknowns/SKILL.md"):
+            self.assertTrue(handback in (ROOT / path).read_text(encoding="utf-8"), f"{path} が「{handback}」と言わない")
 
     def test_the_conductors_agent_children_run_on_one_model_in_every_skill(self):
         # 指揮者が立てる Agent の子の段は delegate の「モデルと effort」が決め、conduct・explore はその値を書いて delegate を指す。
