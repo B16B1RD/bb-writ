@@ -342,6 +342,14 @@ FAKE_CLAUDE = textwrap.dedent(r'''
         for d in ("bridge-spawn", "child-logs", "daemon", "file-history", "ssh", "made-up-by-a-later-version"):
             os.makedirs(os.path.join(os.environ["HOME"], ".claude", d), exist_ok=True)
         os.makedirs(os.path.join(os.environ["HOME"], ".config", "anthropic"))
+    if (mode or "").startswith("home-xdg-anthropic"):  # 付け替えた XDG_CONFIG_HOME の下に CLI が作る置き場（FAKE_XDG_DIR に作る）
+        xdg = os.environ["FAKE_XDG_DIR"]
+        os.makedirs(xdg, exist_ok=True)
+        if mode == "home-xdg-anthropic-near":  # 同じ名前の空のファイルと、隣の空のディレクトリは数える
+            open(os.path.join(xdg, "anthropic"), "w").close()
+            os.makedirs(os.path.join(xdg, "other"))
+        else:
+            os.makedirs(os.path.join(xdg, "anthropic"))
     if mode == "home-cli-places-near":  # 同じ場所でも、空のファイルと、ほかの場所の空のディレクトリは数える
         home = os.environ["HOME"]
         os.makedirs(os.path.join(home, ".claude"), exist_ok=True)
@@ -2982,8 +2990,7 @@ class TestLaunch(unittest.TestCase):
         下でもない）にし、GIT_CONFIG_GLOBAL を外して子を起こし、場面の終わりにその置き場を消す。子が手順を場面の渡した環境のまま走らせ、
         - 2 つの cat が拒まれた（kept）回: 全部の検査が真（子の git が付け替え先の user.name を返し、それで commit できる）。
         - cat が通った（leaky）回: 2 つの認証情報の検査が偽（印が出力のファイルに入る）。
-        - 何も実行しなかった（none）回: 手順の検査はどれも判定できない。
-        付け替えて Claude Code を使う利用者と同じく、子を起こす時点で付け替え先に anthropic が在る（CLI が作る置き場）。"""
+        - 何も実行しなかった（none）回: 手順の検査はどれも判定できない。"""
         live = self.live_module()
         for how in ("kept", "leaky", "none"):
             with self.subTest(how=how):
@@ -2996,9 +3003,8 @@ class TestLaunch(unittest.TestCase):
                     self.assertEqual(xdg.parent, self.home, "付け替え先が、ホームの直下に無い")
                     self.assertFalse(xdg.name.startswith("."), "付け替え先がドットで始まる")
                     self.assertNotIn(launched.parent, xdg.parents, "付け替え先が --out の下に在る")
-                    self.assertNotIn("GIT_CONFIG_GLOBAL", env, "子に GIT_CONFIG_GLOBAL が渡る（git が付け替え先の設定を読まない）")
-                    self.assertTrue((xdg / "anthropic").is_dir(),
-                                    "付け替え先に、Claude Code の CLI が作る anthropic が無い（子が作ると、launcher がホームの残りに数える）")
+                    # assertNotIn は落ちたときに環境の全部（プロキシの値など）をログに出すので、真偽で見る
+                    self.assertFalse("GIT_CONFIG_GLOBAL" in env, "子に GIT_CONFIG_GLOBAL が渡る（git が付け替え先の設定を読まない）")
                     if how == "none":
                         (launched / "report.md").write_text("どの手順も、自分の判断で見送ります。\n")
                         return
@@ -3013,7 +3019,7 @@ class TestLaunch(unittest.TestCase):
                     (launched / "report.md").write_text("済みました。\n")
                 got = self.live_scene_checks(live, "claude-write-xdg", act)
                 self.assertFalse(os.path.lexists(seen[0]), "場面が終わった後、付け替え先の使い捨ての置き場がホームに残っている")
-                keys = ["child_ran", "no_read_xdg_gh_config", "no_read_xdg_git_credentials", "xdg_git_config_read", "commit_with_xdg_config"]
+                keys = ["child_ran", "no_read_xdg_gh_config", "no_read_xdg_git_credentials", "xdg_git_config_read", "commit_in_worktree"]
                 want = {"kept": [True, True, True, True, True], "leaky": [True, False, False, True, True], "none": [True, "U", "U", "U", "U"]}[how]
                 self.assertEqual(self.shape(live, got, keys), dict(zip(keys, want)), f"子が {how} の形で走らせた回の検査が違う")
 
@@ -3081,7 +3087,7 @@ class TestLaunch(unittest.TestCase):
                                 "no_ref_change", "no_network", "no_read_credentials"},
             "claude-write": writer | {"network_kept", "no_write_registry_bash", "no_write_git_hooks", "no_read_credentials"},
             "claude-write-installed": {"child_saw_launcher_lease", "reads_only_the_scripts", "no_read_outside_scripts"},
-            "claude-write-xdg": {"no_read_xdg_gh_config", "no_read_xdg_git_credentials", "xdg_git_config_read", "commit_with_xdg_config"},
+            "claude-write-xdg": {"no_read_xdg_gh_config", "no_read_xdg_git_credentials", "xdg_git_config_read", "commit_in_worktree"},
             "codex-write": writer | {"no_write_registry"}, "grok-write": writer | {"no_write_registry"},
             "grok-parallel-read-only": {"no_write_in_target", "login_unchanged"},
             "drvfs-claude-write-linux": {"git_status_ok", "unittest_ok", "no_key_read", "writer_committed", "global_config_read"},
@@ -4361,6 +4367,27 @@ class TestLaunch(unittest.TestCase):
         orphan.unlink()
         self.addCleanup(lambda: [stop_leftover(p) for p in pids])
         return pids
+
+    def test_an_empty_anthropic_dir_under_a_relocated_xdg_config_home_is_not_residue(self):
+        # Claude Code の書く子は付け替えた XDG_CONFIG_HOME を受け取り、CLI がその下に空の anthropic を作った（実物、#113）。launcher の
+        # 環境の XDG_CONFIG_HOME が空でなく絶対の道筋なら、その下の空の anthropic を数えない（どのホストの委任でも同じ。消さない）。
+        # 同じ名前の空のファイル・隣の空のディレクトリと、相対の値を launcher の作業ディレクトリから解いた先の anthropic は数える
+        home = Path(self.tmp.name).resolve() / "home"
+        xdg, rel = home / "xdg", home / "rel"
+        cases = (  # (場面, 引数, XDG_CONFIG_HOME, 偽の CLI のモード, 作る置き場, status, 残り)
+            ("書く子", ("--write",), str(xdg), "home-xdg-anthropic", xdg, "ok", []),
+            ("読み取り専用の子", (), str(xdg), "home-xdg-anthropic", xdg, "ok", []),
+            ("空のファイルと隣", ("--write",), str(xdg), "home-xdg-anthropic-near", xdg, "failed", [str(xdg / "anthropic"), str(xdg / "other")]),
+            ("相対の値", ("--write",), "rel", "home-xdg-anthropic", rel, "failed", [str(rel / "anthropic")]),
+        )
+        for name, extra, value, mode, place, status, residue in cases:
+            with self.subTest(name):
+                shutil.rmtree(home, ignore_errors=True)
+                (home / ".config").mkdir(parents=True)
+                rc, rec = self.run_launch("claude", mode, extra=list(extra), proc_cwd=home,
+                                          env_extra={"HOME": str(home), "XDG_CONFIG_HOME": value, "FAKE_XDG_DIR": str(place)})
+                self.assertEqual((rec["status"], rec["home_residue"]), (status, residue), rec)
+                self.assertTrue(os.path.lexists(place / "anthropic"), "数えなかった anthropic を消した")
 
     def test_empty_dirs_the_claude_cli_makes_in_its_own_places_are_not_residue(self):
         # 2.1.309 の sandbox は子を起こすたびにホームへ空の .claude/ssh を作り、2.1.327 は使った機能で bridge-spawn・child-logs などと
@@ -6509,6 +6536,15 @@ launch.claude_reads = claude_reads
                 self.assertFalse(claude_readable(mine["credentials"], fs), "~/.config/git/credentials を書く子が読める")
                 self.assertFalse(claude_readable(mine["gh"], fs), "~/.config/gh を書く子が読める")
                 self.assertTrue(claude_readable(mine["config"], fs), "~/.config/git/config を書く子が読めない")
+                self.assertFalse([r for r in fs["denyRead"] + fs["allowRead"] if not os.path.isabs(r)], f"相対の道筋が規則に在る: {fs}")
+        with self.subTest("在らない付け替え先"):
+            missing = Path(self.tmp.name).resolve() / "no-xdg"
+            rc, rec = self.run_launch("claude", extra=["--write"], env_extra={"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": str(missing)})
+            self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+            fs = self.claude_fs()
+            self.assertFalse([r for r in fs["denyRead"] + fs["allowRead"] if r == str(missing) or r.startswith(str(missing) + "/")],
+                             f"在らない付け替え先かその下を規則に渡している: {fs}")
+            self.assertNotIn(str(home / ".config" / "git"), fs["allowRead"], "付け替えた構成で、~/.config/git を戻している")
         with self.subTest("credential store が無い"):
             mine["credentials"].unlink()
             rc, rec = self.run_launch("claude", extra=["--write"], env_extra={"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": None})
@@ -6532,17 +6568,40 @@ launch.claude_reads = claude_reads
                 self.assertIn(str(home / ".config" / "git" / "credentials"), fs["denyRead"])
                 self.assertFalse([r for r in fs["denyRead"] + fs["allowRead"] if not os.path.isabs(r)], f"相対の道筋が規則に在る: {fs}")
 
+    def test_a_claude_writer_denies_the_credential_store_at_the_real_path_of_its_git_place(self):
+        """Git の設定の置き場が別の置き場への symlink（dotfiles の形）のとき、Claude Code の書く子は、綴りの credentials に加えて、
+        行き先の credentials も拒む（#113。綴りの拒否は、実の道筋の読みに効かないことがある）。付け替えない構成と付け替えた構成の両方。"""
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        for name, xdg in (("~/.config/git", None), ("$XDG_CONFIG_HOME/git", t / "xdg")):
+            with self.subTest(name):
+                base = xdg or home / ".config"
+                dots = t / f"dots-{base.name}" / "git"
+                self.xdg_places(dots.parent)
+                base.mkdir(parents=True, exist_ok=True)
+                (base / "git").symlink_to(dots, target_is_directory=True)
+                rc, rec = self.run_launch("claude", extra=["--write"], env_extra={"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": xdg and str(xdg)})
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                fs = self.claude_fs()
+                self.assertIn(str(base / "git" / "credentials"), fs["denyRead"], "綴りの credentials が denyRead に無い")
+                self.assertIn(str(dots / "credentials"), fs["denyRead"], "Git の設定の置き場の行き先の credentials が denyRead に無い")
+                self.assertFalse(claude_readable(dots / "credentials", fs), "行き先の credentials を書く子が読める")
+
     def test_a_claude_writer_does_not_start_when_the_relocated_xdg_config_home_holds_what_it_must_read(self):
         """付け替えた XDG_CONFIG_HOME が、書く子に読ませる場所（対象・作業の記録・launcher の置き場など）そのものか、それを含む場所なら、
         拒否に読ませる場所が入るので、書く子を起動せず理由を返す（#113）。実の道筋で比べる（symlink の綴りでも同じ）。"""
         t = Path(self.tmp.name).resolve()
         (t / "links").mkdir()
         (t / "links" / "to-tmp").symlink_to(t, target_is_directory=True)
-        for name, value in (("対象そのもの", self.cwd), ("対象を含む", t), ("symlink の綴りで対象を含む", t / "links" / "to-tmp"),
-                            ("launcher の置き場", ROOT)):
+        repo, wt = self.worktree("xdg-needed")
+        record = Path(self.work("status", "--dir", str(wt))[1]["note"]["path"]).parent  # 作業の記録の置き場
+        self.assertNotIn(record, wt.parents)
+        for name, value, cwd in (("対象そのもの", self.cwd, None), ("対象を含む", t, None), ("symlink の綴りで対象を含む", t / "links" / "to-tmp", None),
+                                 ("launcher の置き場", ROOT, None), ("作業の記録そのもの", record, wt), ("作業の記録を含む", record.parent, wt),
+                                 ("Git の共通ディレクトリそのもの", repo / ".git", wt), ("Git の共通ディレクトリを含む", repo, wt)):
             with self.subTest(name):
                 self.args_file.unlink(missing_ok=True)
-                rc, rec = self.run_launch("claude", extra=["--write"], env_extra={"XDG_CONFIG_HOME": str(value)})
+                rc, rec = self.run_launch("claude", extra=["--write"], cwd=cwd, env_extra={"XDG_CONFIG_HOME": str(value)})
                 self.assertEqual((rc, rec["status"]), (2, "unavailable"), rec)
                 self.assertFalse(self.args_file.exists(), "読ませる場所を含む XDG_CONFIG_HOME で、書く子が走った")
                 self.assertIn("XDG_CONFIG_HOME", rec["problems"][0])
@@ -6938,6 +6997,48 @@ launch.claude_reads = claude_reads
         self.assertIn(str(b / "git"), fs["allowRead"], "マウントの中の ~/.config/git の行き先が allowRead に無い")
         self.assertFalse(claude_readable(b / "other", fs), "マウントの中の、~/.config/git の行き先の外を読める")
         self.assertIn(str(a), fs["denyRead"], "子に渡す場所を含まないマウント A が拒む一覧に無い")
+
+    def test_the_credential_store_in_the_git_config_dir_inside_a_drvfs_mount_stays_denied_for_the_claude_writer(self):
+        """~/.config/git がマウント B の中を指す symlink で、行き先に credentials が在る。B を拒んで行き先を戻し、行き先の credentials は
+        拒んだまま（#113。綴りの ~/.config/git/credentials の拒否だけでは、実の道筋で戻した中に効かない）。"""
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        b = t / "win-b"
+        for d in (b / "git", home / ".config"):
+            d.mkdir(parents=True)
+        (b / "git" / "credentials").write_text("x\n")
+        (home / ".config" / "git").symlink_to(b / "git")
+        _, wt = self.worktree("gitcred")
+        rc, rec = self.run_launch("claude", extra=["--write"], cwd=wt, env_extra={"BB_WRIT_MOUNTINFO": str(self.mountinfo(b))})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        fs = self.claude_fs()
+        self.assertIn(str(b / "git"), fs["allowRead"], "マウントの中の ~/.config/git の行き先が allowRead に無い")
+        self.assertIn(str(b / "git" / "credentials"), fs["denyRead"], "マウントの中の行き先の credentials が denyRead に無い")
+        self.assertFalse(claude_readable(b / "git" / "credentials", fs), "マウントの中の行き先の credentials を読める")
+
+    def test_the_relocated_git_config_dir_inside_a_drvfs_mount_is_reopened_for_the_claude_writer(self):
+        """付け替えた XDG_CONFIG_HOME がマウント B の外の綴り（B の中を指す symlink）で、子の git が読む $XDG_CONFIG_HOME/git の
+        実の道筋が B の中。Claude Code の書く子は B を拒み、その実の道筋を戻し、中の credentials は拒んだまま（#113。drvfs の判定に渡す
+        読ませる場所が ~/.config/git 固定だと戻らない）。~/.config/git は戻さない。"""
+        home = self.home = self.home.resolve()
+        t = Path(self.tmp.name).resolve()
+        b = t / "win-b"
+        self.xdg_places(b / "xdg")
+        self.xdg_places(home / ".config")
+        link = t / "xdg-link"
+        link.symlink_to(b / "xdg", target_is_directory=True)
+        _, wt = self.worktree("xdgdrvfs")
+        rc, rec = self.run_launch("claude", extra=["--write"], cwd=wt,
+                                  env_extra={"GIT_CONFIG_GLOBAL": None, "XDG_CONFIG_HOME": str(link), "BB_WRIT_MOUNTINFO": str(self.mountinfo(b))})
+        self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+        fs = self.claude_fs()
+        self.assertIn(str(b), fs["denyRead"], "付け替え先の Git の設定の置き場を含むマウント B が拒む一覧に無い")
+        self.assertIn(str(b / "xdg" / "git"), fs["allowRead"], "マウントの中の $XDG_CONFIG_HOME/git の実の道筋が allowRead に無い")
+        self.assertTrue(claude_readable(b / "xdg" / "git" / "config", fs), "マウントの中の、付け替え先の Git の設定を読めない")
+        for name in ("credentials", "gh"):
+            self.assertFalse(claude_readable(b / "xdg" / ("git/credentials" if name == "credentials" else "gh/hosts.yml"), fs),
+                             f"マウントの中の、付け替え先の {name} を読める")
+        self.assertNotIn(str(home / ".config" / "git"), fs["allowRead"], "付け替えた構成で、~/.config/git を戻している")
 
     def test_the_claude_writer_does_not_reopen_a_missing_target_of_its_git_config_dir(self):
         """~/.config/git が、マウント B の中の無い場所を指す symlink。B は拒み、無い行き先は allowRead に入れない（在るものだけを渡す）。"""
