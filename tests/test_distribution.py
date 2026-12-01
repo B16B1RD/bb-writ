@@ -1,5 +1,6 @@
 """配布の形: マニフェストの名前とバージョンがそろう。スキルの名前は置き場と同じで、使う場面を description に書く。"""
 
+import ast
 import json
 import re
 import unittest
@@ -197,11 +198,17 @@ class TestSkills(unittest.TestCase):
     def test_the_boundary_of_the_request_is_defined_in_conduct_and_the_other_skills_point_to_it(self):
         """依頼の範囲の外で見つけたことを、同じ仕事で直すか Issue の候補にするかが、スキルの文によって割れていた。指揮者は毎回、
         起票するかを利用者に聞いて返した（#104）。範囲の中と外の境は `conduct` の「やらないこと」の 1 か所に置き、ほかの文はそこを指す。
-        見るのは次の 5 つだけ。境の定義の目印の句が「やらないこと」の節に在ること。返答の形の 4 に候補の句が在ること。指す箇所ごとに
-        指す句が在ること。playbook-verify の返す前の判定に、候補を閉じたものとする句が在ること。退いた句（同じ仕事で直させる句・起票を利用者に確認させる句）が無いこと。
+        範囲の外の判定が「前から在る・そのファイルは触っていない」だけで決まり、同じ PR の前の往復で入ったものと、この変更で害が増えたものが
+        候補に回った（#115）。比べる基準（届ける先との merge-base から HEAD まで）、範囲の中の (d)、候補の 2 つ、監査役の照合を足した。
+        見るのは次の目印の句だけ。「やらないこと」の節に、基準・範囲の中の 4 つ（(d) を含む）・範囲の外（(a)〜(d) に当たらない）・候補の 2 つ・
+        閉じ方の句が在ること。返答の形の 4 に候補と 2 つの根拠の句が在ること。指す箇所ごとに指す句が在ること。判定する役への依頼文の雛形・手順
+        （interrogate の 1 と 3、playbook-verify の条件 (5) の子・成果物の検証役・監査役）に、目的・完了の条件と基準を渡す句が在ること。
+        絞った差分を読ませる箇所（interrogate の次の周、条件 (5) の直しの確かめ、確かめ役、監査の立て直し、PR の再レビュー）に、範囲は基準で
+        決める句が在ること。interrogate の Pre-existing が基準と (d)・候補の 2 つを指すこと。playbook-verify の返す前の判定に、候補の照合と
+        差し戻しの句が在ること。`scripts/launch.py` の `AUDIT_CONTRACT` の値に照合の句が在ること。退いた句が無いこと。
         守らない範囲: 目印の句を残したまま意味を変える書き換え（「候補は毎回起票する」を足すなど）と、指す句の周りの文の意味は見ない。
-        ほかのスキルに足した境の定義の写し、退いた句と違う言い回しで同じ仕事で直させる文、対象（skills/*/SKILL.md と AGENTS.md）の外の
-        文書は見ない。読んだモデルが従うかも見ない。目印の文を書き換えたら、ここの目印も直す。"""
+        ほかのスキルに足した境の定義の写し、退いた句と違う言い回しで同じ仕事で直させる文、対象（skills/*/SKILL.md・AGENTS.md・
+        AUDIT_CONTRACT）の外の文書と launcher の案内の文は見ない。読んだモデルが従うかも見ない。目印の文を書き換えたら、ここの目印も直す。"""
         conduct = (ROOT / "skills" / "conduct" / "SKILL.md").read_text(encoding="utf-8")
 
         def section(text, heading):
@@ -211,12 +218,21 @@ class TestSkills(unittest.TestCase):
             return text[start:stop if stop >= 0 else len(text)]
 
         dont = section(conduct, "## やらないこと")
-        for mark in ("  - 範囲の中は次の 3 つで、差分の外に在っても範囲の中。同じ仕事で閉じる。",
+        for mark in ("  - 比べる基準の「この変更」は、届ける仕事の全体。",  # 基準（#115）
+                     "届ける先（統合先のブランチ。PR なら base）との merge-base から HEAD までの差分（`git diff <届ける先>...HEAD`）",
+                     "PR なら全部の往復の commit を含む。今回の往復・審査の周・1 つの commit を基準にしない",
+                     "  - 範囲の中は次の 4 つで、差分の外に在っても範囲の中。同じ仕事で閉じる。",
                      "(a) 依頼の目的と完了の条件",
                      "(b) (a)・(c) のためにこの変更が足した・変えたものの誤り",
                      "直す欠陥と同じ欠陥を持つほかの箇所",
                      "(c) この変更が決めた規則を、差分の外の同じ種類の箇所・検査・設定に当てはめたもの（`interrogate` の 1 の (i)〜(iii)）",
-                     "  - 範囲の外は、それ以外で見つけたこと。",
+                     "(d) この変更が、その欠陥の起きやすさか害の大きさを変えたもの（悪化させた・表に出した・前提を変えた）",  # 4 つめ（#115）
+                     "前から在っても、触ったファイルの外でも、範囲の中",
+                     "  - 範囲の外は、それ以外で見つけたこと。(a)〜(d) に当たらず、",
+                     "  - 範囲の外に出す候補には、返答の 4 で、項目ごとに次の 2 つを書く。",  # 候補の 2 つ（#115）
+                     "(1) 依頼の目的と完了の条件のどれにも関係しないこと（照らした目的・条件の文を示す）",
+                     "(2) この変更が、その起きやすさ・害の大きさを変えていないこと（確かめた根拠）",
+                     "どちらかを書けない候補は、範囲の中として扱う",
                      "返答の 4 に Issue の候補",
                      "その項目は閉じたものに数える",
                      "起票するか・してよいかを利用者に聞かない"):
@@ -229,25 +245,63 @@ class TestSkills(unittest.TestCase):
 
         reply = [x for x in section(conduct, "## 返答の形").splitlines() if x.startswith("4. 残る範囲")]
         self.assertEqual(len(reply), 1, "skills/conduct/SKILL.md の返答の形に「4. 残る範囲」の行が 1 つでない")
-        for mark in ("Issue の候補", "テスト・文・2 には示さない", "起票するかは聞かない", "「やらないこと」"):
+        for mark in ("Issue の候補と、外に出した 2 つの根拠", "テスト・文・2 には示さない", "起票するかは聞かない", "「やらないこと」"):
             self.assertTrue(mark in reply[0], f"skills/conduct/SKILL.md の返答の形の 4 に「{mark}」が無い")
 
         point = "`conduct` の「やらないこと」"
-        places = (("skills/playbook-verify/SKILL.md", "**前例を写す変更。**", "playbook-verify の前例を写す変更"),
-                  ("skills/playbook-verify/SKILL.md", "- **直す:**", "playbook-verify の成果物の検証の「直す」"),
-                  ("skills/playbook-verify/SKILL.md", "- **範囲の外れは、言い直さずに外す:**", "playbook-verify の成果物の検証の「範囲の外れ」"),
-                  ("skills/playbook-verify/SKILL.md", "扱いはこの 3 つだけで", "playbook-verify の成果物の検証の「扱いはこの 3 つだけ」"),
-                  ("skills/playbook-verify/SKILL.md", "- 4 の各項目と、2 に書いた", "playbook-verify の返す前の判定の「4 の各項目と…」"),
-                  ("skills/playbook-deliver/SKILL.md", "- **PR のレビューに応える", "playbook-deliver の「PR のレビューに応える」"),
-                  ("skills/interrogate/SKILL.md", "- **指摘に重さと由来を付ける。**", "interrogate の 5 の「指摘に重さと由来を付ける」"),
-                  ("skills/principle-never-block-on-the-human/SKILL.md", "- 依頼の範囲の問題はその場で直して報告する。",
+        basis = "範囲の中か外かを決める基準（`conduct` の「やらないこと」の基準。出し方は `git diff <届ける先>...HEAD`）"
+        narrowed = "絞った差分でなく `conduct` の「やらないこと」の基準"
+        verify, interrogate, deliver = (f"skills/{n}/SKILL.md" for n in ("playbook-verify", "interrogate", "playbook-deliver"))
+        places = ((verify, "**前例を写す変更。**", (point,), "playbook-verify の前例を写す変更"),
+                  (verify, "- **直す:**", (point,), "playbook-verify の成果物の検証の「直す」"),
+                  (verify, "- **範囲の外れは、言い直さずに外す:**", (point, "候補の 2 つとともに書く", "2 つを書けなければ範囲の中として「直す」に入れる"),
+                   "playbook-verify の成果物の検証の「範囲の外れ」"),
+                  (verify, "扱いはこの 3 つだけで", (point,), "playbook-verify の成果物の検証の「扱いはこの 3 つだけ」"),
+                  (verify, "- 4 の各項目と、2 に書いた",
+                   (point, "4 に Issue の候補として書かれ、次の照合を通れば閉じたものとし",
+                    "範囲の外の候補ごとに、`conduct` の「やらないこと」の候補の 2 つを、依頼の目的と、その基準（届ける先との merge-base から HEAD までの差分）に照らす",
+                    "2 つが書かれていない・照らせない・範囲の中と判定した候補があれば、閉じていない残りとして差し戻す（`deliver` は `no`）"),
+                   "playbook-verify の返す前の判定の「4 の各項目と…」"),
+                  (verify, "審査の深さと周回は", ("範囲の外の候補の照合に通らない候補があるときも `no` にする",), "playbook-verify の返す前の判定の `no` の基準"),
+                  (verify, "監査役は、HEAD をもう動かさないと決めてから",
+                   ("範囲の外の候補の照合も、毎回、候補の全部を、前の監査の commit からの差分でなく `conduct` の「やらないこと」の基準で判定させる",),
+                   "playbook-verify の監査の立て直し"),
+                  (verify, "push・PR の前と返す前に、", ("依頼の目的と完了の条件と、" + basis,), "playbook-verify の監査役に渡すもの"),
+                  (verify, "> 変更は `git diff ＜届ける先＞...HEAD`（届ける先との merge-base から HEAD まで。",
+                   ("PR なら全部の往復の commit を含む", "指摘が範囲の中か外かは、この差分の全体と、資料の依頼の目的・完了の条件で決める"),
+                   "playbook-verify の成果物の検証役の雛形の差分の行"),
+                  (verify, "> 資料: ＜依頼の目的と完了の条件、", (), "playbook-verify の成果物の検証役の雛形の資料の行"),
+                  (verify, "信じてよい条件: ", ("依頼の目的と完了の条件と、" + basis, "範囲の中か外かは、" + narrowed),
+                   "playbook-verify の条件 (5) の子の依頼と直しの確かめ"),
+                  (verify, "直しは 1 つにまとめる。", ("直しの差分だけを見させる（範囲の中か外かは、" + narrowed,), "playbook-verify の確かめ役"),
+                  (deliver, "- **PR のレビューに応える",
+                   (point, "`<前回のレビューの commit>..HEAD`）に絞るよう頼む（読む範囲を絞るだけで、指摘が範囲の中か外かは、" + narrowed,
+                    "PR の base との merge-base から HEAD まで"),
+                   "playbook-deliver の「PR のレビューに応える」"),
+                  (interrogate, "- 利用者が指したファイルや差分があればそれ。",
+                   ("届ける先との merge-base からの差分（`git diff <届ける先>...HEAD`。範囲の中か外かを決める基準で、" + point,),
+                   "interrogate の 1 の範囲"),
+                  (interrogate, "- 意図の段落と、見る範囲（コマンドとパス）。",
+                   ("依頼の目的と完了の条件と、" + basis, "範囲の中か外かは、この基準で決めさせる"), "interrogate の 3 の依頼文に入れるもの"),
+                  (interrogate, "- **指摘に重さと由来を付ける。**",
+                   (point, "Pre-existing（変更より前からあったコードへの指摘。「変更」は `conduct` の「やらないこと」の基準の、届ける仕事の全体",
+                    "同じ仕事の前の周・前の往復で入ったものは入らない", "範囲の中の (d) に当たらず、候補の 2 つを書けるものだけ"),
+                   "interrogate の 5 の「指摘に重さと由来を付ける」"),
+                  (interrogate, "- **次の周を起こすのは", ("範囲の中か外かは、" + narrowed + "で決める",), "interrogate の 5 の次の周の範囲"),
+                  ("skills/principle-never-block-on-the-human/SKILL.md", "- 依頼の範囲の問題はその場で直して報告する。", (point,),
                    "principle-never-block-on-the-human の範囲の外の問題の行"),
-                  ("AGENTS.md", "| 依頼の範囲の外で見つけたことは、同じ仕事で直さず", "AGENTS.md の規則の表の #104 の行"))
-        for path, head, where in places:
-            self.assertTrue(point in line(path, head), f"{where}（{path}）が、境の正本 {point} を指していない")
-        closed = "4 に Issue の候補として書かれていれば閉じたものとし"
-        self.assertTrue(closed in line("skills/playbook-verify/SKILL.md", "- 4 の各項目と、2 に書いた"),
-                        f"skills/playbook-verify/SKILL.md の返す前の判定の「4 の各項目と、2 に書いた」の行に、句「{closed}」が無い")
+                  ("AGENTS.md", "| 依頼の範囲の外で見つけたことは、同じ仕事で直さず", (point,), "AGENTS.md の規則の表の #104 の行"))
+        for path, head, marks, where in places:
+            text = line(path, head)
+            for mark in marks:
+                self.assertTrue(mark in text, f"{where}（{path}）に、境の句「{mark}」が無い")
+
+        tree = ast.parse((ROOT / "scripts" / "launch.py").read_text(encoding="utf-8"))
+        [audit] = [ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
+                   and [getattr(x, "id", None) for x in node.targets] == ["AUDIT_CONTRACT"]]
+        for mark in ("残る範囲の閉じ方〔範囲の外の候補ごとの照合を含む〕",
+                     "範囲の外の候補の照合は毎回、候補の全部を、依頼の目的と、届ける先との merge-base から HEAD までの差分に照らす"):
+            self.assertIn(mark, audit, f"scripts/launch.py の AUDIT_CONTRACT に、候補の照合の句「{mark}」が無い")
 
         texts = {p.parent.name: p.read_text(encoding="utf-8") for p in sorted((ROOT / "skills").glob("*/SKILL.md"))}
         texts["AGENTS.md"] = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
