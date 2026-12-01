@@ -342,6 +342,27 @@ class TestSkills(unittest.TestCase):
         for old in ("`--out` を作らないか、在った `--out` に触れない", "同じ `--out` は、もう在るので拒まれる"):
             self.assertNotIn(old, text, f"delegate に、#112 で退いた句「{old}」が残っている")
 
+    def test_the_waits_on_launchers_and_own_commands_pass_the_writers_pid(self):
+        """背景の launcher と、指揮者が背景で流すコマンドを待つ --wait には、書き手の pid を --pid で渡す（渡さないと、記録を書かずに
+        止まった launcher に、上限〔対話では 1800 秒〕まで気づかなかった。#120）。delegate の「待ち方と止め方」の 2 つの形の箇条
+        （launcher を背景に回す形と、自分で流すコマンドの形）がそれぞれの --pid の句を持ち、conduct・explore の「launcher の子も同時に
+        待つなら」の文が --pid を持つことを見る。
+        守らない範囲: 句の周りの文の意味、ほかの箇所の --wait の書き方、読んだモデルが --pid を渡すかは見ない。"""
+        delegate = (ROOT / "skills" / "delegate" / "SKILL.md").read_text(encoding="utf-8")
+        forms = (("- launcher は子が終わるまで戻らない。", "--pid <out> <pid のファイル>"),
+                 ("- Claude Code の指揮者が自分で流すコマンドのうち、", "`--pid <終了コードのファイル> <pid のファイル>`"))
+        for start, phrase in forms:
+            bullets = [line for line in delegate.splitlines() if line.startswith(start)]
+            self.assertEqual(len(bullets), 1, f"skills/delegate/SKILL.md に「{start}」で始まる箇条が 1 つでない")
+            self.assertIn(phrase, bullets[0], f"delegate の「{start}」の箇条が、--wait に書き手の pid を「{phrase}」の形で渡すと言わない")
+        for name in ("conduct", "explore"):
+            text = (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+            start = "launcher の子も同時に待つなら、"
+            self.assertEqual(text.count(start), 1, f"skills/{name}/SKILL.md に「{start}」が 1 回でない")
+            at = text.index(start)
+            sentence = text[at:text.index("。", at) + 1]
+            self.assertIn("`--pid <out> <pid のファイル>`", sentence, f"skills/{name}/SKILL.md の「{start}」の文が、launcher の pid を渡すと言わない: {sentence}")
+
 
 class TestWorkflows(unittest.TestCase):
     """CI の定義（.github/workflows）。"""
