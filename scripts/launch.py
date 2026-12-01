@@ -1348,6 +1348,7 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
                 return [], env, why
             # 移した GROK_HOME の bin も、ディレクトリとして在れば、既定の ~/.grok/bin と同じく残す（#114。在らない bin を残すと、移した
             # GROK_HOME を丸ごと拒まず、起動の時点の中身を 1 つずつ拒む形になり、起動の後にできたファイルを子が読める）
+            # 既定の ~/.grok/bin は、前から、在らなくても残す（~/.grok が、bin の無い移した先と同じ実の道筋を指す構成では、その先は中身ごとの拒否のまま）
             bins = [Path.home() / ".grok" / "bin", *(p / "bin" for name, _, p in moved_secrets(os.environ, READ_ONLY_SCOPES)
                                                     if name == "GROK_HOME" and (p / "bin").is_dir())]
             keep = [Path(os.path.realpath(shutil.which("grok"))), *bins, Path.home() / ".config" / "git",
