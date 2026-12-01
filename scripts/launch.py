@@ -224,7 +224,8 @@ def moved_secrets(env, scopes) -> list[tuple[str, str, Path]]:
     設定ファイルの中の指定で移る置き場（git の credential.helper=store --file、ssh の IdentityFile など。launcher は道具ごとの設定を
     読まない）。相対の値が指す先と、起動の時点で無い先。HOME が passwd の家と違う構成で、getpwuid で家を引く道具（ssh）が読む置き場
     （launcher の拒否・戻し・残りの照合は、ほかの道具と同じく $HOME を家とする）。XDG_STATE_HOME・XDG_CACHE_HOME・XDG_RUNTIME_DIR は
-    表に無い（その下に、表の置き場が無い）。置き場でなく接続先を渡す変数（SSH_AUTH_SOCK・DOCKER_HOST・DBUS_SESSION_BUS_ADDRESS など）は、
+    表に無い（その下に、表の置き場が無い）。XDG_CONFIG_DIRS・XDG_DATA_DIRS も表に無い（システムの設定を探す順の列で、利用者の認証情報の
+    置き場を動かさない）。置き場でなく接続先を渡す変数（SSH_AUTH_SOCK・DOCKER_HOST・DBUS_SESSION_BUS_ADDRESS など）は、
     読みの拒否の対象でない。GIT_* は表に無い（子の git が読む設定のファイルは git_config_files が子の環境で数え、認証情報の置き場を動かす
     GIT_* は無い）。Codex・Grok の書く子には、読みの拒否そのものを渡していない（前から。移した先も同じに読める）。"""
     out = []
