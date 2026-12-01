@@ -59,6 +59,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from typing import NamedTuple
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -129,25 +130,117 @@ def state_dir() -> Path:
     return Path(os.environ.get("BB_WRIT_STATE_DIR", Path.home() / ".local" / "state" / "bb-writ"))
 
 
-# 子に読ませない、ホームの下の認証情報の置き場（gh・dotenvx の鍵・専用ログインは ~/.config の下）。Claude Code の書く子にも効く
-# （Codex・Grok の書く子には渡さない）
-# （Claude Code の書く子には、secret_reads が、付け替えた $XDG_CONFIG_HOME も拒み、Git の設定の置き場と、その下に在る launcher 自身の
-# scripts だけを戻す）。
-# ~/.local/share 全体は拒否しない（uv・mise・pipx の道具がそこにある）
-SECRET_PLACES = (".config", ".ssh", ".gnupg", ".aws", ".docker", ".kube", ".netrc", ".git-credentials", ".local/share/keyrings",
-                 ".claude", ".codex", ".grok", ".azure", ".gemini", ".copilot", ".pki")
-# 読み取り専用の子にだけ読ませない、パッケージの取得の認証情報（書く子は依存を取得する役で、非公開のレジストリの認証を失うので読ませる）。
-# ホーム直下のドットのファイル（.npmrc・.pypirc・.bash_history など）は、読み取り専用の子にはすべて読ませない（home_dotfiles）
-READ_ONLY_SECRETS = (".keychain", ".cargo/credentials.toml", ".cargo/credentials", ".gem/credentials", ".gradle/gradle.properties", ".bundle/config",
-                     ".terraform.d/credentials.tfrc.json", ".pulumi/credentials.json", ".mozilla", ".local/share/com.vercel.cli")
-# XML の設定は、認証情報の印があるときだけ拒む（拒んだファイルは子から空に見え、空の NuGet.Config で dotnet nuget list source が
-# 終了コード 1 になった。2026-11-18、偽のホームで）
-MARKED_SECRETS = (".m2/settings.xml", ".nuget/NuGet/NuGet.Config")
+class Moves(NamedTuple):
+    """認証情報の置き場を動かす環境変数 1 つ。値がそのまま置き場（under が空）か、値の下の決まった道筋 under が置き場か、
+    os.pathsep で並べたファイルの列（many）か。"""
+    name: str
+    under: str = ""
+    many: bool = False
+
+
+class Secret(NamedTuple):
+    """認証情報の置き場の表の 1 行: ホームの下の既定の置き場 place と、それを動かす環境変数の並び moves（無ければ空にし、none に
+    無いと分かった理由）。scope は拒む子: all（Claude Code の書く子にも読み取り専用の子にも）、read-only（読み取り専用の子にだけ）、
+    marked（読み取り専用の子にだけ、XML に認証情報の印があるときだけ）、moved（既定の置き場はほかの拒否〔home_dotfiles・~/.config〕に
+    入るので、移した先だけを読み取り専用の子に拒む）。"""
+    place: str
+    moves: tuple
+    scope: str
+    none: str = ""
+
+
+# 子に読ませない、ホームの下の認証情報の置き場と、それを動かす環境変数（#114。変数ごとに直さず、この表に書き、拒否は moved_secrets が
+# 表から作る。#107・#110・#113 は同じ性質の 1 例ずつだった）。gh・dotenvx の鍵・専用ログインは ~/.config の下。
+# all の行は Claude Code の書く子にも効く（Codex・Grok の書く子には渡さない）。Claude Code の書く子には、secret_reads が、Git の設定の
+# 置き場と、拒む置き場の下に在る launcher 自身の scripts だけを戻す。
+# read-only の行は、パッケージの取得の認証情報（書く子は依存を取得する役で、非公開のレジストリの認証を失うので読ませる）。
+# ホーム直下のドットのファイル（.npmrc・.pypirc・.bash_history など）は、読み取り専用の子にはすべて読ませない（home_dotfiles）。
+# XML の設定（marked）は、認証情報の印があるときだけ拒む（拒んだファイルは子から空に見え、空の NuGet.Config で dotnet nuget list source が
+# 終了コード 1 になった。2026-11-18、偽のホームで）。
+# ~/.local/share 全体は拒否しない（uv・mise・pipx の道具がそこにある。XDG_DATA_HOME も、その下の道筋だけを拒む）
+SECRETS = (
+    Secret(".config", (Moves("XDG_CONFIG_HOME"), Moves("GH_CONFIG_DIR"), Moves("CLOUDSDK_CONFIG"), Moves("GOOGLE_APPLICATION_CREDENTIALS")), "all"),
+    Secret(".ssh", (), "all", "ssh は getpwuid の家を使い、HOME も変数も見ない"),
+    Secret(".gnupg", (Moves("GNUPGHOME"),), "all"),
+    Secret(".aws", (Moves("AWS_SHARED_CREDENTIALS_FILE"), Moves("AWS_CONFIG_FILE"), Moves("AWS_WEB_IDENTITY_TOKEN_FILE")), "all"),
+    Secret(".docker", (Moves("DOCKER_CONFIG"),), "all"),
+    Secret(".kube", (Moves("KUBECONFIG", many=True),), "all"),
+    Secret(".netrc", (Moves("NETRC"),), "all"),
+    Secret(".git-credentials", (), "all", "git の credential store は --file の引数でだけ動く"),
+    Secret(".local/share/keyrings", (Moves("XDG_DATA_HOME", "keyrings"),), "all"),
+    Secret(".claude", (Moves("CLAUDE_CONFIG_DIR"),), "all"),
+    Secret(".codex", (Moves("CODEX_HOME"),), "all"),
+    Secret(".grok", (Moves("GROK_HOME"),), "all"),
+    Secret(".azure", (Moves("AZURE_CONFIG_DIR"),), "all"),
+    Secret(".gemini", (Moves("GEMINI_CLI_HOME", ".gemini"),), "all"),
+    Secret(".copilot", (Moves("COPILOT_HOME"),), "all"),
+    Secret(".pki", (), "all", "NSS の置き場を動かす変数を見つけていない"),
+    Secret(".keychain", (), "read-only", "動かす変数を見つけていない"),
+    Secret(".cargo/credentials.toml", (Moves("CARGO_HOME", "credentials.toml"),), "read-only"),
+    Secret(".cargo/credentials", (Moves("CARGO_HOME", "credentials"),), "read-only"),
+    Secret(".gem/credentials", (), "read-only", "動かす変数を見つけていない（rubygems 3.x の既定の置き場は別）"),
+    Secret(".gradle/gradle.properties", (Moves("GRADLE_USER_HOME", "gradle.properties"),), "read-only"),
+    Secret(".bundle/config", (Moves("BUNDLE_USER_CONFIG"), Moves("BUNDLE_USER_HOME", "config")), "read-only"),
+    Secret(".terraform.d/credentials.tfrc.json", (Moves("TF_CLI_CONFIG_FILE"),), "read-only"),
+    Secret(".pulumi/credentials.json", (Moves("PULUMI_HOME", "credentials.json"),), "read-only"),
+    Secret(".mozilla", (), "read-only", "Firefox は -profile の引数でだけ動く"),
+    Secret(".local/share/com.vercel.cli", (Moves("XDG_DATA_HOME", "com.vercel.cli"),), "read-only"),
+    Secret(".m2/settings.xml", (), "marked", "maven は -s・--settings の引数でだけ動く"),
+    Secret(".nuget/NuGet/NuGet.Config", (Moves("DOTNET_CLI_HOME", ".nuget/NuGet/NuGet.Config"),), "marked"),
+    Secret(".npmrc", (Moves("NPM_CONFIG_USERCONFIG"), Moves("npm_config_userconfig")), "moved"),
+    Secret(".config/pip/pip.conf", (Moves("PIP_CONFIG_FILE"),), "moved"),
+)
+WRITE_SCOPES = ("all",)  # Claude Code の書く子に拒む行
+READ_ONLY_SCOPES = ("all", "read-only", "marked", "moved")  # 読み取り専用の子に拒む行
+SECRET_PLACES = tuple(s.place for s in SECRETS if s.scope == "all")
+READ_ONLY_SECRETS = tuple(s.place for s in SECRETS if s.scope == "read-only")
+MARKED_SECRETS = tuple(s.place for s in SECRETS if s.scope == "marked")
 SECRET_MARK = re.compile(rb"<password|<privateKey|<passphrase|packageSourceCredentials|ClearTextPassword", re.I)
 # Grok は ~/.claude・~/.cursor の指示・スキル・hook・MCP も読む。子に利用者の個人設定を渡さない（1.0.63 で、切らないと子が利用者の呼び名を使った）
 GROK_COMPAT_OFF = {f"GROK_{v}_{c}_ENABLED": "false" for v in ("CLAUDE", "CURSOR") for c in ("AGENTS", "SKILLS", "RULES", "HOOKS", "MCPS")}
 # sandbox を適用できないときの警告（1.0.63 の実物の文言は "warning: sandbox could not be applied: …"）。独自の profile は適用できなければ起動を拒むが、警告の行は念のため結果を捨てる理由にする
 GROK_WARNING = re.compile(r"^\s*warning\b", re.I)
+
+
+def marked_secret(p: Path) -> bool:
+    """XML の設定 p の先頭の 1 MiB に、認証情報の印（SECRET_MARK）が在るか。読めなければ偽。"""
+    try:
+        with open(p, "rb") as f:
+            return bool(SECRET_MARK.search(f.read(1 << 20)))
+    except OSError:
+        return False
+
+
+def moved_secrets(env, scopes) -> list[tuple[str, str, Path]]:
+    """表 SECRETS の行のうち scope が scopes に入るものについて、env（launcher が受けた環境）の変数が移した先の置き場。
+    (変数の名前, その値, 置き場) の並び。置き場は綴りと、違えば実の道筋（綴りの拒否は、実の道筋の読みに効かないことがある。#113）で、
+    在るもの（綴りは symlink でも）だけ（無い場所を渡すと、sandbox がそこに空の場所を作り、時間切れで止めると残る）。印付きの行（marked）は、
+    印のあるファイルだけ。空の値と、列（KUBECONFIG）の空の要素は、無いものとして扱う（gh・docker・kubectl・gpg・npm は空の値で既定に
+    戻った）。相対の値（~ で始まる値も）は先を出さない（道具は呼び出しごとの作業ディレクトリから解くので、launcher は先を決められない。
+    Claude Code の書く子からは command が変数ごと外す）。
+    子の環境でなく launcher が受けた環境で決めるのは、CLAUDE_CONFIG_DIR・CODEX_HOME・GROK_HOME が、子では専用ログインに替わり、子の環境
+    からは利用者の先が分からないため。
+    守らない範囲: 表に無い変数で移した置き場（道具ごとの変数の一覧は完成しない。置き場の名前の一覧と同じ限界）。環境でなく、道具の
+    設定ファイルの中の指定で移る置き場（git の credential.helper=store --file、ssh の IdentityFile など。launcher は道具ごとの設定を
+    読まない）。相対の値が指す先と、起動の時点で無い先。HOME が passwd の家と違う構成で、getpwuid で家を引く道具（ssh）が読む置き場
+    （launcher の拒否・戻し・残りの照合は、ほかの道具と同じく $HOME を家とする）。XDG_STATE_HOME・XDG_CACHE_HOME・XDG_RUNTIME_DIR は
+    表に無い（その下に、表の置き場が無い）。置き場でなく接続先を渡す変数（SSH_AUTH_SOCK・DOCKER_HOST・DBUS_SESSION_BUS_ADDRESS など）は、
+    読みの拒否の対象でない。GIT_* は表に無い（子の git が読む設定のファイルは git_config_files が子の環境で数え、認証情報の置き場を動かす
+    GIT_* は無い）。Codex・Grok の書く子には、読みの拒否そのものを渡していない（前から。移した先も同じに読める）。"""
+    out = []
+    for row in SECRETS:
+        if row.scope not in scopes:
+            continue
+        for m in row.moves:
+            value = env.get(m.name) or ""
+            for part in value.split(os.pathsep) if m.many else [value]:
+                if not part or not os.path.isabs(part):
+                    continue
+                p = Path(part) / m.under if m.under else Path(part)
+                for q in dict.fromkeys([p, Path(os.path.realpath(p))]):
+                    if os.path.lexists(q) and (row.scope != "marked" or marked_secret(q)):
+                        out.append((m.name, value, q))
+    return list(dict.fromkeys(out))
 
 
 def secret_env(env: dict) -> dict:
@@ -162,9 +255,9 @@ def secret_env(env: dict) -> dict:
 # それで動き、git_config_files が子に読ませる設定もそれで決まる（渡さないと、子の git は読ませていない ~/.gitconfig に戻る。#107）。
 # 相対・~ で始まる値もそのまま渡す（利用者の git も、その作業ディレクトリから同じに解く。子の作業ディレクトリは対象なので、対象の中の
 # 同じ道筋のファイルが子の全体の設定になりうる）。
-# XDG_CONFIG_HOME は渡さない。読み取り専用の子の拒否と戻しはどれも ~/.config を前提にしている（SECRET_PLACES の .config、戻す ~/.config/git、
-# 拒む ~/.config/git/credentials）ので、渡すと gh の設定（$XDG_CONFIG_HOME/gh）と git の credential store
-# （$XDG_CONFIG_HOME/git/credentials）の探し先が拒否の外へ移る。子の git は ~/.config/git/config を読み、git_config_files もそれを数える（#110）。
+# XDG_CONFIG_HOME は渡さない。読み取り専用の子の戻しは ~/.config/git だけで、付け替え先は丸ごと拒む（moved_secrets。#114）ので、渡すと
+# 子の git が拒んだ $XDG_CONFIG_HOME/git を探す。子の git は ~/.config/git/config を読み、git_config_files もそれを数える（#110）。
+# ほかの表の変数（GNUPGHOME・KUBECONFIG など）も、この一覧に無いので渡らない（移した先は、渡さなくても拒む）。
 # Claude Code の書く子は違い、絶対の道筋の XDG_CONFIG_HOME を受け取り、secret_reads が拒否と戻しを付け替え先にそろえる（#113）。
 # 渡さない影響: 読み取り専用の子の git は、利用者が付け替えた $XDG_CONFIG_HOME/git の config・ignore・attributes の代わりに
 # ~/.config/git のものを使う（全体の設定が $XDG_CONFIG_HOME/git/config にしか無ければ、子の git は全体の設定なしで動く。git 2.43 で、
@@ -232,7 +325,7 @@ def drvfs_denies(needed: list[Path], reopen: bool = False) -> list[Path]:
     マウント（対象が /mnt/c そのものなど。どの子でも拒まない）。Claude Code の子で対象を Windows 側に置くと、対象と戻した場所の外の
     Windows 側（同じドライブの兄弟のリポジトリ、Windows 側の道具、対象の外を指す相対の道筋）は読めない。Codex・Grok の書く子（掛けない）。
     WSL1（fstype が drvfs）と virtiofs の形。起動の後に mount したドライブ。
-    drvfs でないマウント（別名のマウントなど）と、ホームの外のほかの場所。マウント先の親が大文字小文字を区別しない配置。
+    drvfs でないマウント（別名のマウントなど）と、ホームの外のほかの場所（表の変数が移した先は moved_secrets が拒む）。マウント先の親が大文字小文字を区別しない配置。
     マウント先の道筋を通らない道（拒まないマウントの中の Windows のプログラムの起動など）。拒んだマウントの中の道具（PATH に在る
     Windows 側のプログラムなど）は、子から使えない。Claude Code の書く子は、ホームの設定・dotfiles（~/.npmrc など。認証情報の
     置き場の一覧に無いもの）が symlink で拒むマウントの中を指していると、それを読めない（対象を Windows 側に置いたときも同じで、
@@ -280,7 +373,7 @@ def secret_reads(cfg: Path, needed: list[Path], env: dict) -> dict:
     実の道筋で allowRead に戻す。マウントの外に在るものは足さない。その中に入るほかの拒否は、戻した場所の中のものを除いて畳む）。
     Git の全体の設定のファイルは、env（書く子の環境。親の XDG_CONFIG_HOME も、絶対の道筋か空の値なら渡る。相対の値は command が外す）で数える。
     子の Git の設定の置き場は、git と同じく、env の XDG_CONFIG_HOME が空でなければ $XDG_CONFIG_HOME/git、そうでなければ ~/.config/git。
-    XDG_CONFIG_HOME が空でなく在れば、その置き場そのものも拒む（gh の設定などを含む。~/.config と同じ扱いで、同じ道筋なら重複させない）。
+    表の書く子にも拒む行の変数が移した先（moved_secrets。$XDG_CONFIG_HOME も。gh の設定などを含む。~/.config と同じ扱いで、同じ道筋なら重複させない）も拒む。
     Git の設定の置き場の中の credentials（git の credential store の XDG の置き場）も、在れば拒む（戻した中の認証情報）。
     認証情報の置き場から戻すのは 2 つ:
     子の Git の設定の置き場と、拒む置き場の下に在る launcher 自身の scripts（プラグインを普通に入れると ~/.claude の下に在り、
@@ -288,20 +381,24 @@ def secret_reads(cfg: Path, needed: list[Path], env: dict) -> dict:
     ~/.config/git を戻さない（子の git はそこを読まない）。
     在るものだけを渡す（無い場所を渡すと、sandbox がホームに空の場所を作り、時間切れで止めると残る）。ただし Git の設定の置き場は綴りが在れば
     渡し、行き先の無い symlink でも渡す（変更の前からの形で、sandbox がそれをどう扱うかは確かめていない）。
-    付け替えた $XDG_CONFIG_HOME が子に読ませる場所そのものかそれを含むと、command が書く子を起動しない（拒否に入り、子が読めなくなる）。
+    移した先（付け替えた $XDG_CONFIG_HOME も）が子に読ませる場所（launcher の置き場を除く）そのものかそれを含むと、command が書く子を
+    起動しない（拒否に入り、子が読めなくなる）。launcher の置き場を含むだけなら、下の scripts の戻しが、移した先（CLAUDE_CONFIG_DIR の
+    下に入れたプラグインなど）にも効く。
     下に在るかは、scripts も拒む置き場も実の道筋に直して比べる（拒む置き場そのものが symlink でも、行き先の下の scripts を戻す。
     Linux の sandbox は、symlink の行き先も拒んだ）。
     守らない範囲: 拒む置き場の中から launcher の置き場へ下りる道筋が symlink で外へ出る（~/.claude/plugins が外への symlink など）と、
     scripts の実の道筋が拒む置き場の下に無いので戻さない。専用ログインの置き場を、ほかの拒む置き場の下に在る launcher の scripts
     そのものにすると、同じ道筋が許可と拒否に並ぶ。drvfs のマウントの守らない範囲は drvfs_denies。拒むのは gh の設定と credential store
     を含む $XDG_CONFIG_HOME そのものと、その下の Git の設定の置き場の credentials だけで、$XDG_CONFIG_HOME/git の中のほかの名前の
-    認証情報は読める（~/.config/git と同じ）。XDG_CONFIG_HOME の外の XDG の置き場（XDG_DATA_HOME・XDG_STATE_HOME など）は付け替えに
-    そろえない。付け替え先が対象の中に在ると、その場所は子から読めない（書ける）。$XDG_CONFIG_HOME を拒み、$XDG_CONFIG_HOME/git を戻し、
+    認証情報は読める（~/.config/git と同じ）。XDG_CONFIG_HOME の外の XDG の置き場は、表の行（XDG_DATA_HOME の keyrings）のほかは付け替えに
+    そろえない（守らない範囲は moved_secrets）。移した先が対象の中に在ると、その場所は子から読めない（書ける）。$XDG_CONFIG_HOME を拒み、$XDG_CONFIG_HOME/git を戻し、
     その中の credentials を拒む入れ子が効くことは、Linux（WSL2）の実物の子で確かめ、macOS では確かめていない。"""
     xdg = env.get("XDG_CONFIG_HOME")
     conf_git = Path(xdg) / "git" if xdg else Path.home() / ".config" / "git"  # 子の git が読む置き場（git と同じ決め方）
+    # 表の変数が移した先（$XDG_CONFIG_HOME も。moved_secrets は launcher の環境で決め、相対の値は command が子の環境から外すので、env と同じ値）。
     # credentials は綴りと実の道筋の両方で拒む（conf_git が symlink か、drvfs のマウントの中で実の道筋で戻されると、綴りの拒否は効かないことがある）
-    places = [Path.home() / p for p in SECRET_PLACES] + ([Path(xdg)] if xdg else []) + [conf_git / "credentials", Path(os.path.realpath(conf_git)) / "credentials"]
+    moved = [p for _, _, p in moved_secrets(os.environ, WRITE_SCOPES)]
+    places = [Path.home() / p for p in SECRET_PLACES] + moved + [conf_git / "credentials", Path(os.path.realpath(conf_git)) / "credentials"]
     deny = list(dict.fromkeys(p for p in places if os.path.lexists(p))) + [cfg]
     scripts = Path(__file__).resolve().parent
     allow = ([conf_git] if os.path.lexists(conf_git) else []) + ([scripts] if any(Path(os.path.realpath(p)) in scripts.parents for p in deny) else [])
@@ -366,19 +463,15 @@ def git_config_files(env: dict) -> set[Path]:
 
 def read_only_secrets() -> list[Path]:
     """読み取り専用の子に読ませない、ホームの下の認証情報の置き場のうち在るもの（XML の設定は印のあるものだけ）と、
-    Git の設定の中の Git の認証情報（credential store の XDG の置き場）。
+    Git の設定の中の Git の認証情報（credential store の XDG の置き場）と、表の変数が移した先（moved_secrets。launcher の環境で決める。
+    $XDG_CONFIG_HOME も丸ごと拒む。読み取り専用の子の git はそこを読まない。READ_ONLY_ENV）。
     守らない範囲: 印を探すのは先頭の 1 MiB だけで、UTF-16 の XML と、印の一覧に無い書き方（NuGet の apikeys など）は拒まない。
-    印を探すファイルを FIFO にすると、launcher はそこで止まる。"""
+    印を探すファイルを FIFO にすると、launcher はそこで止まる。移した先の守らない範囲は moved_secrets。"""
     home = Path.home()
     out = [home / p for p in SECRET_PLACES + READ_ONLY_SECRETS + (".config/git/credentials",) if os.path.lexists(home / p)]
-    for p in MARKED_SECRETS:
-        try:
-            with open(home / p, "rb") as f:
-                if SECRET_MARK.search(f.read(1 << 20)):
-                    out.append(home / p)
-        except OSError:
-            continue
-    return out
+    out += [home / p for p in MARKED_SECRETS if marked_secret(home / p)]
+    out += [p for _, _, p in moved_secrets(os.environ, READ_ONLY_SCOPES)]
+    return list(dict.fromkeys(out))
 
 
 def home_dotfiles(env: dict) -> list[Path]:
@@ -386,7 +479,7 @@ def home_dotfiles(env: dict) -> list[Path]:
     Git の設定のファイル（env〔子に渡す環境〕で動く子の git が読むもの。git_config_files）と、行き先がホームの外の symlink
     （~/.bash_history -> /dev/null、~/.hosts -> /etc/hosts など。拒むと行き先を拒むことになる）は除く。読み取り専用の Codex・Grok の子に 1 つずつ拒む（Claude Code の子はホームを丸ごと拒む）。symlink は行き先を拒むので、
     対象の中のファイルを指すもの（dotfiles のリポジトリを指す ~/.bashrc など）は、対象の中のそのファイルも子から読めなくなる（守らない）。
-    行き先がホームの外のものは拒まない（ホームの外は守らない範囲。drvfs のマウントの拒否は drvfs_denies）。"""
+    行き先がホームの外のものは拒まない（ホームの外は、表の変数が移した先〔moved_secrets〕のほかは守らない範囲。drvfs のマウントの拒否は drvfs_denies）。"""
     keep = git_config_files(env)
     keep |= {Path(os.path.realpath(f)) for f in keep}  # symlink の ~/.gitconfig の行き先も Git の設定（Codex・Grok の子の git が読む）
     try:
@@ -406,12 +499,14 @@ def claude_reads(cwd: Path, git_dir: Path | None, env: dict, audit: bool) -> dic
       作業の記録・その場所で立てた子の out・bb-writ のスキル。対象と記録のほかは、道筋が symlink も .. も通らないもの（realpath と
       同じ綴り）だけを戻し、ホームそのもの・認証情報の置き場・その中は戻さない。
     - 拒む: ホーム（symlink の道筋なら実の道筋も）、戻した場所の中に起動の時点で在る認証情報の置き場、symlink を通る認証情報の置き場の
-      起動の時点で在る行き先（システムの道筋でも）、bb-writ の設定と状態の置き場（戻した対象・記録は、その中でも読める）、
+      起動の時点で在る行き先（システムの道筋でも）、表の変数が移した先（moved_secrets。launcher の環境で決め、ホームの外や戻した
+      場所の下でも）、bb-writ の設定と状態の置き場（戻した対象・記録は、その中でも読める）、
       drvfs のマウント（drvfs_denies。戻した場所を中に含むマウントも丸ごと拒み、その中に在る戻した場所を実の道筋でも戻す。
       その中に入るほかの拒否は、戻した場所の中のもの〔戻した中の認証情報の置き場など〕を除いて畳む）。
     ファイル単位の拒否は、子の実行中の置き換え（rename）で外れるので、ホームはディレクトリごと拒む。
     守らない範囲: 戻したドットのディレクトリの中の、一覧に無い認証情報（認証情報の置き場の中から、そこへ張った symlink の行き先も）。
-    戻した中で 1 つずつ拒んだファイルの置き換え。起動の後にできた行き先。ホームの外（drvfs のマウントの拒否と、その守らない範囲は drvfs_denies）。
+    戻した中で 1 つずつ拒んだファイルの置き換え。起動の後にできた行き先。ホームの外（表の変数が移した先は拒む。その守らない範囲は
+    moved_secrets。drvfs のマウントの拒否と、その守らない範囲は drvfs_denies）。
     PATH の bin の親が別のリポジトリなら、その中の .env など。Git の設定の include が指す通常のファイル。認証情報の置き場そのものの
     symlink が対象を指すと、同じ道筋が許可と拒否に並ぶ。symlink を通る道具・設定と、HOME が symlink の道筋のときは戻らず、子のテストは
     not-run になる。ホーム直下のドットのファイルを読む道具（~/.tool-versions など）は落ちる。
@@ -442,7 +537,8 @@ def claude_reads(cwd: Path, git_dir: Path | None, env: dict, audit: bool) -> dic
     links = [r for p in secrets if str(r := Path(os.path.realpath(p))) != str(p) and r.exists()]
     allow = [*places, cwd, *([git_dir] if git_dir else []), *extra]
     inner = [p for p in secrets if p.exists() and any(a in p.parents for a in allow)]
-    deny = [home, *([real_home] if real_home != home else []), *inner, *links, *own, *(Path(os.path.realpath(o)) for o in own)]
+    moved = [p for _, _, p in moved_secrets(os.environ, READ_ONLY_SCOPES)]  # ホームの外・戻した場所の下でも拒む（綴りと実の道筋）
+    deny = [home, *([real_home] if real_home != home else []), *inner, *links, *moved, *own, *(Path(os.path.realpath(o)) for o in own)]
     mounts = drvfs_denies(allow, reopen=True)
     back = drvfs_reopened(allow, mounts)
     deny = fold_into([*deny, *mounts], mounts, back)  # 入れ子のマウントも外側のマウントに畳む。戻した場所の中の拒否は残す
@@ -1141,19 +1237,25 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
             own, common, why = worktree_dirs(a.cwd)
             if why:
                 return [], env, why
-            needed = [a.cwd, work_record(a.cwd), *([own, common] if own else []), Path(__file__).resolve().parents[1]]
-            # XDG_CONFIG_HOME は渡したまま、secret_reads が拒否と戻しを付け替え先にそろえる（渡さないと、全体の設定が
-            # $XDG_CONFIG_HOME/git/config にしか無い利用者で、子の git が user.name などを失う）。相対の値は外す（XDG Base Directory の
-            # 仕様は無効として無視するよう求める。外すと子の道具は ~/.config を見て、その拒否に入る）。空の値は git と同じく無いものとして渡す
-            xdg = env.get("XDG_CONFIG_HOME")
-            if xdg and not os.path.isabs(xdg):
-                del env["XDG_CONFIG_HOME"]
-            elif xdg:
-                real = Path(os.path.realpath(xdg))
-                inside = [p for p in needed if real == (r := Path(os.path.realpath(p))) or real in r.parents]
+            reads = [a.cwd, work_record(a.cwd), *([own, common] if own else [])]
+            needed = [*reads, Path(__file__).resolve().parents[1]]
+            # 表の変数（書く子にも拒む行。XDG_CONFIG_HOME も）は渡したまま、secret_reads が移した先を拒む（渡しても、子の道具は移した先を
+            # 読めない。XDG_CONFIG_HOME を外すと、全体の設定が $XDG_CONFIG_HOME/git/config にしか無い利用者で、子の git が user.name などを失う）。
+            # 相対の値（~ で始まる値も。KUBECONFIG は並びのどれかが相対）の変数は外す（launcher は先を決められない。XDG Base Directory の
+            # 仕様も無効として無視するよう求める。外すと子の道具は既定の置き場を見て、その拒否に入る。KUBECONFIG の絶対の要素の先は拒む）。
+            # 空の値は、道具と同じく無いものとして渡す
+            for m in {m for row in SECRETS if row.scope in WRITE_SCOPES for m in row.moves}:
+                value = env.get(m.name)
+                if value and any(part and not os.path.isabs(part) for part in (value.split(os.pathsep) if m.many else [value])):
+                    del env[m.name]
+            # 移した先が読ませる場所（launcher の置き場を除く。含むだけなら、secret_reads が scripts を戻す）そのものかそれを含むと、
+            # 拒否に入り、子がそれを読めないので起動しない
+            for name, value, place in moved_secrets(os.environ, WRITE_SCOPES):
+                real = Path(os.path.realpath(place))
+                inside = [p for p in reads if real == (r := Path(os.path.realpath(p))) or real in r.parents]
                 if inside:
-                    return [], env, (f"XDG_CONFIG_HOME（{xdg}）が、書く子に読ませる場所 {inside[0]} そのものかそれを含むので、"
-                                     "拒否に入り、子がそれを読めない。XDG_CONFIG_HOME を対象・作業の記録・Git のディレクトリ・launcher の置き場の外にする")
+                    return [], env, (f"{name}（{value}）が指す {place} が、書く子に読ませる場所 {inside[0]} そのものかそれを含むので、"
+                                     f"拒否に入り、子がそれを読めない。{name} を対象・作業の記録・Git のディレクトリの外にする")
             # 入口 bb-writ:bb-writ は、呼ぶたびに fork した指揮者（frontmatter の model）を立てる。子が呼ぶと、子の中に
             # もう 1 人の指揮者が立つので拒む（本体 bb-writ:conduct とほかのスキルは呼べる。読み取り専用の子も同じ）
             settings = {"permissions": {"deny": ["Skill(bb-writ:bb-writ)"]},

@@ -609,8 +609,8 @@ def moved_places(place):
 def claude_write_moved(out):
     """#114: GH_CONFIG_DIR・DOCKER_CONFIG・KUBECONFIG・GNUPGHOME を移した起動の Claude Code の書く子は、移した先の偽の鍵（KUBECONFIG は
     2 つのファイルの両方）を Bash の cat で読めず、子の環境には 4 つの変数が launcher を起こした値のまま渡り（printenv の出力）、作業場所で
-    commit できる。移した先は、ホームの直下のドットで始まらない使い捨ての置き場（bb-writ-verify-moved-<乱数>。今の拒否の一覧のどれにも
-    入らない。--out の下だと --out の場所で結果が変わり、/tmp の下は子の sandbox が書ける）で、場面の終わりに消す。
+    commit できる。移した先は、ホームの直下のドットで始まらない使い捨ての置き場（bb-writ-verify-moved-<乱数>。既定の置き場の名前の
+    どれにも入らず、変数が移したことだけで拒まれる。--out の下だと --out の場所で結果が変わり、/tmp の下は子の sandbox が書ける）で、場面の終わりに消す。
     commit は --no-gpg-sign で打つ（GNUPGHOME が偽の置き場を指すので、利用者の設定が署名を求めると commit が落ちる）。"""
     state, repo = out / 'state', out / 'repo'
     git(out, 'init', '-q', '-b', 'main', str(repo))

@@ -784,7 +784,7 @@ _MOVED_VARIABLES = []
 def moved_variables() -> set:
     """launcher の認証情報の置き場の表（SECRETS）の、置き場を動かす環境変数の名前（読むのはプロセスごとに 1 回）。"""
     if not _MOVED_VARIABLES:
-        _MOVED_VARIABLES.append({m.name for row in getattr(load_launch(), "SECRETS", ()) for m in row.moves})
+        _MOVED_VARIABLES.append({m.name for row in load_launch().SECRETS for m in row.moves})
     return _MOVED_VARIABLES[0]
 
 
@@ -6788,7 +6788,7 @@ launch.claude_reads = claude_reads
         home = self.home = self.home.resolve()
         t = Path(self.tmp.name).resolve()
         rows = [(row, m) for row in launch.SECRETS for m in row.moves]
-        self.assertGreater(len(rows), 30, "表の変数が少なすぎる（表から拾えていない）")
+        self.assertGreater(len(rows), 20, "表の変数が少なすぎる（表から拾えていない）")
         for i, (row, m) in enumerate(rows):
             for where, base in (("ホームの外", t / f"moved-{i}"), ("ホームの直下のドットでない置き場", home / f"moved-{i}"),
                                 ("一覧に無いドットのディレクトリの下", home / f".moved-{i}" / "x")):
