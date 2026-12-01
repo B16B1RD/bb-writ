@@ -9406,11 +9406,21 @@ launch.claude_reads = claude_reads
 
 
 
+def wait_env(attended, **more):
+    """--wait を実プロセスで呼ぶ環境。回す環境（対話の Claude Code のセッションか、CI か）の CLAUDE_CODE_SESSION_ATTENDED を外し、
+    attended が None でなければその値にする。"""
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ATTENDED"}
+    if attended is not None:
+        env["CLAUDE_CODE_SESSION_ATTENDED"] = attended
+    return {**env, **more}
+
+
 class TestWait(unittest.TestCase):
     """`launch.py --wait <out>` は、背景の launcher が record.json を書き終えるまで待ち、上限で返る（指揮者が短い待ちをくり返していた）。"""
 
-    def wait(self, out, *extra):
-        p = subprocess.run([sys.executable, "-B", str(LAUNCH), "--wait", str(out), *extra], capture_output=True, text=True, timeout=60)
+    def wait(self, out, *extra, attended=None):
+        p = subprocess.run([sys.executable, "-B", str(LAUNCH), "--wait", str(out), *extra], capture_output=True, text=True, timeout=60,
+                           env=wait_env(attended))
         return p.returncode, json.loads(p.stdout)
 
     def test_waiting_returns_as_soon_as_the_record_is_written_and_gives_up_at_the_limit(self):
@@ -9454,6 +9464,49 @@ class TestWait(unittest.TestCase):
             self.assertNotIn("status", r)
             self.assertLess(time.monotonic() - started, 15)
 
+    def test_the_default_wait_is_long_only_when_the_claude_code_session_is_attended(self):
+        # 対話の Claude Code のセッションの Bash では CLAUDE_CODE_SESSION_ATTENDED が 1（本体でも fork した子でも）、claude -p の子では 0。
+        # 対話では前景の --wait が 180 秒で背景に回り、指揮者は待ちの終わりの知らせで起こし直されるので、長く待って空振りを無くす（#116）。
+        # 非対話では起こし直されないので、前景の上限の内の 170 秒のまま。ちょうど "1" のときだけ長くする（ほかの値を対話と見なさない）。
+        default = load_launch().default_wait_seconds
+        self.assertEqual(default({"CLAUDE_CODE_SESSION_ATTENDED": "1"}), 1800, "対話の Claude Code のセッションで、--wait の既定が 1800 秒でない")
+        for value in (None, "0", "", "true", " 1", "1 ", "11"):
+            with self.subTest(value=value):
+                env = {"PATH": "/usr/bin"} if value is None else {"CLAUDE_CODE_SESSION_ATTENDED": value}
+                self.assertEqual(default(env), 170, f"CLAUDE_CODE_SESSION_ATTENDED が {value!r} のとき、--wait の既定が 170 秒でない")
+
+    def test_an_attended_wait_still_returns_as_soon_as_a_child_finishes_and_a_given_limit_wins(self):
+        # 対話のセッションで --seconds を渡さない --wait は 1800 秒まで待つが、どれかが終われば上限を待たずに返る。
+        # 渡した --seconds は、対話のセッションでも既定に勝つ（Codex・Grok Build の --seconds 540 と、短く待つ呼び方を変えない）。
+        # 守らない範囲: 変数が無いときに --seconds 無しで 170 秒待つことは実時間で見ない（遅い。値は上のテストが関数で見る）。
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "out"
+            out.mkdir()
+            started = time.monotonic()
+            rc, r = self.wait(out, "--seconds", "1", attended="1")
+            self.assertEqual((rc, r["done"], r["waited_s"]), (3, False, 1), f"対話のセッションで --seconds 1 を渡した --wait が、1 秒で上限を返さない: {r}")
+            self.assertLess(time.monotonic() - started, 10, "対話のセッションで --seconds 1 を渡した --wait が、渡した上限より長く待った")
+
+            def finish():
+                time.sleep(2)
+                (out / "record.json").write_text(json.dumps({"status": "ok", "problems": []}), encoding="utf-8")
+            threading.Thread(target=finish).start()
+            started = time.monotonic()
+            rc, r = self.wait(out, attended="1")
+            self.assertEqual((rc, r["done"], r["status"]), (0, True, "ok"), f"対話のセッションの既定の --wait が、終わった launcher を返さない: {r}")
+            self.assertLess(time.monotonic() - started, 15, "対話のセッションの既定の --wait が、launcher が終わってもすぐ返らない")
+
+    def test_the_wait_help_reads_the_same_in_any_session(self):
+        # --help の文は、回す環境（対話のセッションか、CI か）によらず同じ。既定の値を読むテスト（下の 2 つ）が、回す環境で値を変えないため。
+        helps = {}
+        for value in (None, "0", "1"):
+            p = subprocess.run([sys.executable, "-B", str(LAUNCH), "--wait", "--help"], capture_output=True, text=True, timeout=60,
+                               env=wait_env(value, COLUMNS="300"))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            helps[value] = p.stdout
+        self.assertEqual(helps["1"], helps[None], "launch.py --wait --help の文が、CLAUDE_CODE_SESSION_ATTENDED=1 と変数の無い環境で違う")
+        self.assertEqual(helps["0"], helps[None], "launch.py --wait --help の文が、CLAUDE_CODE_SESSION_ATTENDED=0 と変数の無い環境で違う")
+
     def test_the_default_wait_fits_in_the_foreground_limit_of_a_background_subagent(self):
         # 指揮者（対話のセッションでは背景の subagent）の前景の Bash は、timeout に 180 秒より長い値を渡しても 180 秒で背景に回り
         # （止まらず、背景のタスクになる）、約 9 分の --wait は 1 回で終わらなかった（#101）。公式の文書
@@ -9471,7 +9524,7 @@ class TestWait(unittest.TestCase):
         # 文の句の言い回しを変える書き換え（落ちる）と、値の後退は区別しない。
         limit = 180
         p = subprocess.run([sys.executable, "-B", str(LAUNCH), "--wait", "--help"], capture_output=True, text=True, timeout=60,
-                           env={**os.environ, "COLUMNS": "300"})
+                           env=wait_env(None, COLUMNS="300"))
         self.assertEqual(p.returncode, 0, p.stderr)
         found = re.findall(r"既定\s+(\d+)\s*秒", p.stdout)
         self.assertEqual(len(found), 1, f"launch.py --wait --help の --seconds の説明から「既定 <秒> 秒」を 1 つに読めない（読めた値: {found}）")
@@ -9510,7 +9563,7 @@ class TestWait(unittest.TestCase):
         # 値が妥当か（180 秒の上限の内か）は test_the_default_wait_fits_in_the_foreground_limit_of_a_background_subagent が見る。
         # 読んだモデルがその待ち方で待つかは見ない。
         p = subprocess.run([sys.executable, "-B", str(LAUNCH), "--wait", "--help"], capture_output=True, text=True, timeout=60,
-                           env={**os.environ, "COLUMNS": "300"})
+                           env=wait_env(None, COLUMNS="300"))
         self.assertEqual(p.returncode, 0, p.stderr)
         default = re.findall(r"既定\s+(\d+)\s*秒", p.stdout)
         self.assertEqual(len(default), 1, f"launch.py --wait --help から既定の秒を 1 つに読めない（読めた値: {default}）")

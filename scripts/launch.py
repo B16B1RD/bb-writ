@@ -2318,9 +2318,19 @@ def launcher_error(out_dir: Path) -> str:
         return f"残せない: {e!r}"
 
 
+WAIT_ATTENDED_VARIABLE = "CLAUDE_CODE_SESSION_ATTENDED"
+WAIT_SECONDS_ATTENDED, WAIT_SECONDS_UNATTENDED = 1800, 170
+
+
+def default_wait_seconds(env) -> int:
+    """--seconds を渡さない --wait の上限の秒。環境（写像）の CLAUDE_CODE_SESSION_ATTENDED がちょうど "1"（対話の Claude Code の
+    セッションの Bash。本体でも fork した子でも）なら 1800、ほか（無い・"0"・空・空白つき・ほかの値）は 170。理由は wait_main の docstring。"""
+    return WAIT_SECONDS_ATTENDED if env.get(WAIT_ATTENDED_VARIABLE) == "1" else WAIT_SECONDS_UNATTENDED
+
+
 def wait_main(argv: list[str]) -> int:
     """`launch.py --wait <out>... [--file <道筋>]...`: 背景で起こした launcher と、Agent の子に書かせる報告のファイルの終わりを、
-    どれか 1 つが終わるまで、最大 --seconds 秒（既定 170）待つ。launcher の out は record.json が JSON として読めたら（書き終えたら）、
+    どれか 1 つが終わるまで、最大 --seconds 秒（渡さなければ default_wait_seconds の値。対話の Claude Code のセッションでは 1800、ほかは既定 170）待つ。launcher の out は record.json が JSON として読めたら（書き終えたら）、
     --file は在って空でなく、5 秒書き足されていなければ終わりと見る。どれかが終わればすぐ 1 行の JSON を出して終了コード 0
     （done は真。finished に終わったもの、pending に待っているもの。終わった launcher が 1 つ目にあれば、その status・problems・out も上に出す）。
     どれも終わらないまま上限に来たら、done が偽の 1 行を出して終了コード 3（まだ動いているか、記録を書けずに止まった。止まったかは launcher の pid で見る）。
@@ -2329,17 +2339,26 @@ def wait_main(argv: list[str]) -> int:
     KILL・予期しない例外で止まった launcher（拒んだ記録だけの --out に -h を付けた打ち直しも、記録を消して残さない。clear_rejected）。拒んだ記録だけの --out を片付けられない拒みは、新しい記録を書かず、前の拒みの記録を返す。
     待つ側（指揮者）が、確かめる間隔を自分で決めて短い待ちのループを書かないための手段（確かめるたびに会話の全部を読み直す。
     1 つしか待てなかった 0.35.4 では、launcher の子と Agent の子を同時に待つ場面で、指揮者が自分のループに戻った）。
-    既定が 170 秒なのは、Claude Code の背景の subagent（対話のセッションの指揮者）の前景の Bash が、timeout に 180 秒より長い値を渡しても
-    180 秒で背景に回るため（止まらず、背景のタスクになる）。
+    既定が 2 つなのは、Claude Code の指揮者がどちらのときも、Bash の timeout に 180000 を渡し --seconds を渡さない 1 つの手順で呼ぶため。
+    対話のセッション（環境変数 CLAUDE_CODE_SESSION_ATTENDED がちょうど 1）では、前景の Bash は 180 秒で背景のタスクに回り（止まらない）、
+    指揮者は返答を終えて、待ちの終わりの知らせで起こし直される。そこで、どれかが終わるまで 1 回で長く待ち、空振り（何も終わらずに返る
+    呼び出しのたびに、指揮者が会話の全部を読み直す）を無くす（#116）。非対話（claude -p）では、背景のタスクの終わりで起こし直されず、
+    途中の返答の文が結果になって終わるので、前景の上限 180 秒の内の 170 秒で返り、指揮者がくり返す。
+    守らない範囲: Claude Code がこの変数を渡さなくなれば、対話のセッションでも 170 秒に戻る（空振りが戻るだけで、待ちは壊れない）。
+    対話のセッションで、launcher が記録を書かずに止まったことは、上限の 1800 秒が過ぎて done が偽の 1 行が返るまで分からない。
+    変数が 1 なのに前景の Bash が背景に回らない環境（CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 の対話のセッションなど）では、
+    Bash の timeout で止められ、1 行の JSON が出ない。
     record.json は 1 回の書き込みで書くので、書きかけ（JSON として読めない）は、まだ終わっていないと見る。"""
     ap = argparse.ArgumentParser(prog="launch.py --wait")
     ap.add_argument("out", type=Path, nargs="*")
     ap.add_argument("--file", type=Path, action="append", default=[])
-    ap.add_argument("--seconds", type=float, default=170, help="待つ上限（既定 %(default)s 秒）")
+    ap.add_argument("--seconds", type=float, default=None,
+                    help=f"待つ上限（既定 {WAIT_SECONDS_UNATTENDED} 秒。対話の Claude Code のセッション〔{WAIT_ATTENDED_VARIABLE}=1〕では {WAIT_SECONDS_ATTENDED} 秒）")
     a = ap.parse_args(argv)
     if not a.out and not a.file:
         ap.error("待つ launcher の out か --file を 1 つ以上渡す")
-    deadline = time.monotonic() + max(a.seconds, 0)
+    seconds = default_wait_seconds(os.environ) if a.seconds is None else a.seconds
+    deadline = time.monotonic() + max(seconds, 0)
 
     def finished():
         got = []
@@ -2368,7 +2387,7 @@ def wait_main(argv: list[str]) -> int:
             print(json.dumps(line, ensure_ascii=False))
             return 0
         if time.monotonic() >= deadline:
-            print(json.dumps({"done": False, "pending": [str(x) for x in [*a.out, *a.file]], "waited_s": a.seconds}, ensure_ascii=False))
+            print(json.dumps({"done": False, "pending": [str(x) for x in [*a.out, *a.file]], "waited_s": seconds}, ensure_ascii=False))
             return 3
         time.sleep(min(2, max(deadline - time.monotonic(), 0.05)))
 
