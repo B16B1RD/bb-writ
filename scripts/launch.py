@@ -2353,8 +2353,8 @@ def wait_main(argv: list[str]) -> int:
     途中の返答の文が結果になって終わるので、前景の上限 180 秒の内の 170 秒で返り、指揮者がくり返す。
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS が立つ対話のセッションでは、前景の呼び出しが背景に回らずに止められるので、170 秒のまま
     （この変数を渡した claude -p の Bash の環境に届くことは、2.1.333 で見た。対話のセッションでは確かめていない）。launcher の Claude Code の子は CLAUDE* を受け継がず、
-    Codex・Grok の子からは command がこの変数を外すので、子の値は親の値にならない。対話のセッションの Bash から起こした claude -p は、
-    1 を受け継いでも 0 に上書きする（2.1.333 で見た）。
+    Codex・Grok の子からは command が CLAUDE_CODE_SESSION_ATTENDED を外すので、子のその値は親の値にならない。対話のセッションの Bash から起こした claude -p は、
+    CLAUDE_CODE_SESSION_ATTENDED の 1 を受け継いでも 0 に上書きする（2.1.333 で見た）。
     守らない範囲: Claude Code がこの変数を渡さなくなれば、対話のセッションでも 170 秒に戻る（空振りが戻るだけで、待ちは壊れない）。
     対話のセッションで、launcher が記録を書かずに止まったことは、上限の 1800 秒が過ぎて done が偽の 1 行が返るまで分からない。
     変数が 1 なのに前景の Bash が背景に回らない、ほかの環境では、Bash の timeout で止められ、1 行の JSON が出ない。
