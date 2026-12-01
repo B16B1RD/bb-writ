@@ -499,6 +499,8 @@ def cli_place(p: Path) -> bool:
     数えないだけで消さない（次の起動でも使われ、並行する別の委任の子と競う）。どのホストの委任でも同じ（並行する Claude Code の子が作ったものを見る）。
     空のファイルと、空の ~/.claude そのものは数える。3 つの置き場は実の道筋で比べる。home_entries は symlink を降りないが、~/.claude・
     ~/.config・付け替え先がホーム直下のディレクトリへの symlink なら、その行き先を実の名前で見る（行き先がホームの外なら見ない）。
+    守らない範囲: 置き場の実の道筋がほかの場所と重なる構成（~/.claude が ~ か ~/.config を指す、~/.config が ~ を指す、
+    ~/.config/anthropic が ~/.claude を指すなど）では、重なった場所の空のディレクトリも数えない（綴りで比べた前の版は数えた）。
     HOME が空のときは、ここ（Python）はホームを / と読み、子の CLI と一致しない（Node は空と読む）。"""
     home = Path.home()
     if not p.is_dir():
