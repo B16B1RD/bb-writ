@@ -1527,6 +1527,8 @@ class TestLaunch(unittest.TestCase):
         # 監査役が差し戻したら、立て直すときは前の監査の項目と、その後の差分に限る（#34）。届けてよいなら、整える点を直して立て直さない
         rc, rec = self.run_launch("claude", mode="deliver-no", extra=["--audit"])
         self.assertEqual((rc, "指摘の扱い" in rec["next"], "前の監査" in rec["next"], "HEAD を動かさない" in rec["next"]), (0, True, True, False), rec)
+        # 立て直しでも、範囲の外の候補の照合は前の監査からの差分に絞らない（#115）
+        self.assertIn("範囲の外の候補の照合は毎回、候補の全部〔PR のレビュアーが直さなくてよいと書いた指摘の候補を除く〕を、届ける先との merge-base からの差分で", rec["next"])
         rc, rec = self.run_launch("claude", extra=["--audit"])
         self.assertEqual((rc, "立て直さない" in rec["next"], "前の監査" in rec["next"]), (0, True, False), rec)
         # テストを実行できなかった監査役（not-run）の案内は、差し戻したときだけ差し戻しを先に言う。判定は記録に残る（work.py が照らす）
@@ -5069,7 +5071,10 @@ class TestLaunch(unittest.TestCase):
                    "作業者が --not-run で届けるときは、親がその commit で実行したテストの証拠",  # #39 の宣言の確かめ
                    "子が実行できなかったことの代わりになるか（写し方を教えれば子が動いた場面でないか）も判定する",
                    '最後の JSON に "deliver": "yes" か "no" を書く',
-                   '最後の JSON に "risk": "低"・"中"・"高" のどれかを書く（届ける変更の全体が `interrogate` の 5 の基準でどの段に当たるかの、自分の判定。作業者の宣言を写さない')
+                   '最後の JSON に "risk": "低"・"中"・"高" のどれかを書く（届ける変更の全体が `interrogate` の 5 の基準でどの段に当たるかの、自分の判定。作業者の宣言を写さない',
+                   "残る範囲の閉じ方〔範囲の外の候補ごとの照合を含む〕",  # 範囲の外の候補の照合（#115）
+                   "範囲の外の候補の照合は毎回、候補の全部（PR のレビュアーが「この PR で直さなくてよい」と書いた指摘の候補を除く）を、"
+                   "依頼の目的と、届ける先との merge-base から HEAD までの差分に照らす。")
         verify = (ROOT / "skills" / "playbook-verify" / "SKILL.md").read_text()
         self.assertIn("\n## 返す前の判定（遵守の監査）\n", verify)  # 約束が名指しする節と、節が挙げる項目
         self.assertIn("\n- 文の照合（手順の文書を変えたとき）:", verify)

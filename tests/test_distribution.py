@@ -1,6 +1,5 @@
 """配布の形: マニフェストの名前とバージョンがそろう。スキルの名前は置き場と同じで、使う場面を description に書く。"""
 
-import ast
 import json
 import re
 import unittest
@@ -200,15 +199,19 @@ class TestSkills(unittest.TestCase):
         起票するかを利用者に聞いて返した（#104）。範囲の中と外の境は `conduct` の「やらないこと」の 1 か所に置き、ほかの文はそこを指す。
         範囲の外の判定が「前から在る・そのファイルは触っていない」だけで決まり、同じ PR の前の往復で入ったものと、この変更で害が増えたものが
         候補に回った（#115）。比べる基準（届ける先との merge-base から HEAD まで）、範囲の中の (d)、候補の 2 つ、監査役の照合を足した。
-        見るのは次の目印の句だけ。「やらないこと」の節に、基準・範囲の中の 4 つ（(d) を含む）・範囲の外（(a)〜(d) に当たらない）・候補の 2 つ・
-        閉じ方の句が在ること。返答の形の 4 に候補と 2 つの根拠の句が在ること。指す箇所ごとに指す句が在ること。判定する役への依頼文の雛形・手順
-        （interrogate の 1 と 3、playbook-verify の条件 (5) の子・成果物の検証役・監査役）に、目的・完了の条件と基準を渡す句が在ること。
-        絞った差分を読ませる箇所（interrogate の次の周、条件 (5) の直しの確かめ、確かめ役、監査の立て直し、PR の再レビュー）に、範囲は基準で
-        決める句が在ること。interrogate の Pre-existing が基準と (d)・候補の 2 つを指すこと。playbook-verify の返す前の判定に、候補の照合と
-        差し戻しの句が在ること。`scripts/launch.py` の `AUDIT_CONTRACT` の値に照合の句が在ること。退いた句が無いこと。
+        見るのは次の目印の句だけ。「やらないこと」の節に、基準・範囲の中の 4 つ（前から在る欠陥を大きくした (d) を含む）・範囲の外・
+        自分で足したものは外せば閉じること・候補の 2 つとレビュアーの指摘の除外・閉じ方の句が在ること。返答の形の 4 に候補と 2 つの根拠の句、
+        検証の条件 (5) の要約に絞った差分で範囲を決めない句が在ること。指す箇所ごとに指す句が在ること。判定する役への依頼文の雛形・手順
+        （interrogate の 1 と 3、playbook-verify の条件 (5) の子とその直しの確かめ・成果物の検証役・確かめ役・監査役）に、目的・完了の条件と
+        基準を渡す句が在ること。絞った差分を読ませる箇所（interrogate の次の周、監査の立て直し、PR の再レビュー）に、範囲は基準で決める句が
+        在ること。playbook-verify の「確かめる」と危険度の宣言が基準の差分を見ること。interrogate の Pre-existing が基準と (d)・候補の 2 つを
+        指すこと。playbook-verify の返す前の判定に、候補の照合（レビュアーの指摘の候補を除く）と差し戻しの句が在ること。退いた句
+        （#104 の、同じ仕事で直させる句・起票を利用者に確認させる句。#115 の、照合なしで閉じる句・＜基点＞..HEAD の雛形・基点からの差分・
+        範囲の外の箇条の (a)〜(c)）が無いこと。
         守らない範囲: 目印の句を残したまま意味を変える書き換え（「候補は毎回起票する」を足すなど）と、指す句の周りの文の意味は見ない。
-        ほかのスキルに足した境の定義の写し、退いた句と違う言い回しで同じ仕事で直させる文、対象（skills/*/SKILL.md・AGENTS.md・
-        AUDIT_CONTRACT）の外の文書と launcher の案内の文は見ない。読んだモデルが従うかも見ない。目印の文を書き換えたら、ここの目印も直す。"""
+        ほかのスキルに足した境の定義の写し、退いた句と違う言い回しで同じ仕事で直させる文、対象（skills/*/SKILL.md と AGENTS.md）の外の
+        文書は見ない。`AUDIT_CONTRACT` と launcher の監査の立て直しの案内の句は `test_launch` の 2 つのテストが見る。読んだモデルが従うかも
+        見ない。目印の文を書き換えたら、ここの目印も直す。"""
         conduct = (ROOT / "skills" / "conduct" / "SKILL.md").read_text(encoding="utf-8")
 
         def section(text, heading):
@@ -226,17 +229,25 @@ class TestSkills(unittest.TestCase):
                      "(b) (a)・(c) のためにこの変更が足した・変えたものの誤り",
                      "直す欠陥と同じ欠陥を持つほかの箇所",
                      "(c) この変更が決めた規則を、差分の外の同じ種類の箇所・検査・設定に当てはめたもの（`interrogate` の 1 の (i)〜(iii)）",
-                     "(d) この変更が、その欠陥の起きやすさか害の大きさを変えたもの（悪化させた・表に出した・前提を変えた）",  # 4 つめ（#115）
-                     "前から在っても、触ったファイルの外でも、範囲の中",
+                     "(d) この変更の前から在る欠陥のうち、この変更が起きやすさか害の大きさを大きくしたもの",  # 4 つめ（#115）
+                     "表に出した〔普段の利用か、この仕事の検査が、この変更でその欠陥に当たるようになった。読んで気づいただけは入らない〕",
+                     "触ったファイルの外でも、範囲の中",
                      "  - 範囲の外は、それ以外で見つけたこと。(a)〜(d) に当たらず、",
-                     "  - 範囲の外に出す候補には、返答の 4 で、項目ごとに次の 2 つを書く。",  # 候補の 2 つ（#115）
-                     "(1) 依頼の目的と完了の条件のどれにも関係しないこと（照らした目的・条件の文を示す）",
-                     "(2) この変更が、その起きやすさ・害の大きさを変えていないこと（確かめた根拠）",
+                     "その部分を差分から外す（これも範囲の外。外せば閉じ、候補も下の 2 つも要らない）",
+                     "  - 欠陥・食い違いを範囲の外の候補に出すときは、返答の 4 で、項目ごとに次の 2 つを書く。",  # 候補の 2 つ（#115）
+                     "(1) 直さなくても、依頼の目的と完了の条件に届くこと（照らした目的・条件の文を示す）",
+                     "(2) (d) に当たらないこと（この変更が起きやすさ・害の大きさを大きくしていない根拠）",
                      "どちらかを書けない候補は、範囲の中として扱う",
+                     "PR のレビュアーが「この PR で直さなくてよい」と書いた指摘の候補は、2 つの対象の外",
+                     "候補を返答の 4 に（上の 2 つが要るものは 2 つとともに）書けば、その項目は閉じたものに数える",
                      "返答の 4 に Issue の候補",
-                     "その項目は閉じたものに数える",
                      "起票するか・してよいかを利用者に聞かない"):
             self.assertTrue(mark in dont, f"skills/conduct/SKILL.md の「やらないこと」に、境の定義の句「{mark}」が無い")
+        out = [x for x in dont.splitlines() if x.startswith("  - 範囲の外は、")]
+        self.assertEqual(len(out), 1, "skills/conduct/SKILL.md の「やらないこと」に「  - 範囲の外は、」の行が 1 つでない")
+        self.assertNotIn("(a)〜(c)", out[0], "skills/conduct/SKILL.md の範囲の外の箇条に、#115 で退いた「(a)〜(c)」が残っている")
+        summary = "直しの差分を `interrogate` の 3 の観点で読むことだけを頼む（範囲は絞った差分で決めない）"
+        self.assertIn(summary, section(conduct, "## 検証"), f"skills/conduct/SKILL.md の検証の条件 (5) の要約に「{summary}」が無い")
 
         def line(path, head):
             lines = [x for x in (ROOT / path).read_text(encoding="utf-8").splitlines() if x.startswith(head)]
@@ -251,32 +262,40 @@ class TestSkills(unittest.TestCase):
         point = "`conduct` の「やらないこと」"
         basis = "範囲の中か外かを決める基準（`conduct` の「やらないこと」の基準。出し方は `git diff <届ける先>...HEAD`）"
         narrowed = "絞った差分でなく `conduct` の「やらないこと」の基準"
+        handed = "依頼の目的・完了の条件と基準も依頼文で渡し、範囲の中か外かは、" + narrowed
+        excluded = "（PR のレビュアーが「この PR で直さなくてよい」と書いた指摘の候補を除く）"
         verify, interrogate, deliver = (f"skills/{n}/SKILL.md" for n in ("playbook-verify", "interrogate", "playbook-deliver"))
-        places = ((verify, "**前例を写す変更。**", (point,), "playbook-verify の前例を写す変更"),
+        places = ((verify, "下の「検証」の、その対象の形で確かめる。", ("`git diff <届ける先>...HEAD` と PR の本文",), "playbook-verify の「確かめる」"),
+                  (verify, "**前例を写す変更。**", (point,), "playbook-verify の前例を写す変更"),
                   (verify, "- **直す:**", (point,), "playbook-verify の成果物の検証の「直す」"),
-                  (verify, "- **範囲の外れは、言い直さずに外す:**", (point, "候補の 2 つとともに書く", "2 つを書けなければ範囲の中として「直す」に入れる"),
+                  (verify, "- **範囲の外れは、言い直さずに外す:**",
+                   (point, "自分で足したものは差分から外して閉じ（候補も 2 つも要らない）",
+                    "欠陥・食い違いは入口の返答の 4 に Issue の候補として、候補の 2 つとともに書く",
+                    "2 つを書けない欠陥・食い違いは範囲の中として「直す」に入れる"),
                    "playbook-verify の成果物の検証の「範囲の外れ」"),
                   (verify, "扱いはこの 3 つだけで", (point,), "playbook-verify の成果物の検証の「扱いはこの 3 つだけ」"),
                   (verify, "- 4 の各項目と、2 に書いた",
                    (point, "4 に Issue の候補として書かれ、次の照合を通れば閉じたものとし",
-                    "範囲の外の候補ごとに、`conduct` の「やらないこと」の候補の 2 つを、依頼の目的と、その基準（届ける先との merge-base から HEAD までの差分）に照らす",
+                    "範囲の外の欠陥・食い違いの候補ごとに" + excluded + "、`conduct` の「やらないこと」の候補の 2 つを、依頼の目的と、その基準（届ける先との merge-base から HEAD までの差分）に照らす",
                     "2 つが書かれていない・照らせない・範囲の中と判定した候補があれば、閉じていない残りとして差し戻す（`deliver` は `no`）"),
                    "playbook-verify の返す前の判定の「4 の各項目と…」"),
+                  (verify, "- 危険度の宣言:", ("届ける変更の全体（届ける先との merge-base から HEAD まで。",), "playbook-verify の返す前の判定の危険度の宣言"),
                   (verify, "審査の深さと周回は", ("範囲の外の候補の照合に通らない候補があるときも `no` にする",), "playbook-verify の返す前の判定の `no` の基準"),
                   (verify, "監査役は、HEAD をもう動かさないと決めてから",
-                   ("範囲の外の候補の照合も、毎回、候補の全部を、前の監査の commit からの差分でなく `conduct` の「やらないこと」の基準で判定させる",),
+                   ("範囲の外の候補の照合も、毎回、候補の全部" + excluded + "を、前の監査の commit からの差分でなく `conduct` の「やらないこと」の基準で判定させる",),
                    "playbook-verify の監査の立て直し"),
                   (verify, "push・PR の前と返す前に、", ("依頼の目的と完了の条件と、" + basis,), "playbook-verify の監査役に渡すもの"),
                   (verify, "> 変更は `git diff ＜届ける先＞...HEAD`（届ける先との merge-base から HEAD まで。",
-                   ("PR なら全部の往復の commit を含む", "指摘が範囲の中か外かは、この差分の全体と、資料の依頼の目的・完了の条件で決める"),
+                   ("PR なら全部の往復の commit を含む", "指摘が範囲の中か外かは、この差分の全体と、資料の依頼の目的・完了の条件で決める",
+                    "同じ仕事の前の往復で入ったものは、前から在るものではない"),
                    "playbook-verify の成果物の検証役の雛形の差分の行"),
                   (verify, "> 資料: ＜依頼の目的と完了の条件、", (), "playbook-verify の成果物の検証役の雛形の資料の行"),
-                  (verify, "信じてよい条件: ", ("依頼の目的と完了の条件と、" + basis, "範囲の中か外かは、" + narrowed),
+                  (verify, "信じてよい条件: ", ("依頼の目的と完了の条件と、" + basis, "新しい後退は探させない。" + handed),
                    "playbook-verify の条件 (5) の子の依頼と直しの確かめ"),
-                  (verify, "直しは 1 つにまとめる。", ("直しの差分だけを見させる（範囲の中か外かは、" + narrowed,), "playbook-verify の確かめ役"),
+                  (verify, "直しは 1 つにまとめる。", ("直しの差分だけを見させる（" + handed,), "playbook-verify の確かめ役"),
                   (deliver, "- **PR のレビューに応える",
                    (point, "`<前回のレビューの commit>..HEAD`）に絞るよう頼む（読む範囲を絞るだけで、指摘が範囲の中か外かは、" + narrowed,
-                    "PR の base との merge-base から HEAD まで"),
+                    "PR の base との merge-base から HEAD まで", "前の往復で入ったものは、前から在るものではない"),
                    "playbook-deliver の「PR のレビューに応える」"),
                   (interrogate, "- 利用者が指したファイルや差分があればそれ。",
                    ("届ける先との merge-base からの差分（`git diff <届ける先>...HEAD`。範囲の中か外かを決める基準で、" + point,),
@@ -296,18 +315,14 @@ class TestSkills(unittest.TestCase):
             for mark in marks:
                 self.assertTrue(mark in text, f"{where}（{path}）に、境の句「{mark}」が無い")
 
-        tree = ast.parse((ROOT / "scripts" / "launch.py").read_text(encoding="utf-8"))
-        [audit] = [ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
-                   and [getattr(x, "id", None) for x in node.targets] == ["AUDIT_CONTRACT"]]
-        for mark in ("残る範囲の閉じ方〔範囲の外の候補ごとの照合を含む〕",
-                     "範囲の外の候補の照合は毎回、候補の全部を、依頼の目的と、届ける先との merge-base から HEAD までの差分に照らす"):
-            self.assertIn(mark, audit, f"scripts/launch.py の AUDIT_CONTRACT に、候補の照合の句「{mark}」が無い")
-
         texts = {p.parent.name: p.read_text(encoding="utf-8") for p in sorted((ROOT / "skills").glob("*/SKILL.md"))}
         texts["AGENTS.md"] = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-        for name, text in texts.items():  # #104 で退いた文（範囲の外を同じ仕事で直させる・起票を利用者に確認させる）
-            for old in ("範囲の外で見つけた穴も", "範囲の外の穴を次の依頼に回さない", "起票は利用者に確認する", "起票の許可を返答の 4(b) で聞く"):
-                self.assertFalse(old in text, f"{name} に、#104 で退いた句「{old}」が残っている")
+        retired = {"#104": ("範囲の外で見つけた穴も", "範囲の外の穴を次の依頼に回さない", "起票は利用者に確認する", "起票の許可を返答の 4(b) で聞く"),
+                   "#115": ("4 に Issue の候補として書かれていれば閉じたものとし", "`git diff ＜基点＞..HEAD`", "作業ブランチなら基点からの差分")}
+        for name, text in texts.items():  # 退いた文（#104: 範囲の外を同じ仕事で直させる・起票を利用者に確認させる。#115: 照合なしで閉じる・基点からの差分で範囲を見る）
+            for issue, olds in retired.items():
+                for old in olds:
+                    self.assertFalse(old in text, f"{name} に、{issue} で退いた句「{old}」が残っている")
 
 
     def test_delegate_says_a_refused_launch_leaves_a_rejected_record_to_wait_on(self):
