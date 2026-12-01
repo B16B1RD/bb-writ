@@ -911,7 +911,9 @@ def codex_read_only(scratch: Path, cwd: Path, env: dict) -> tuple[list[str], lis
     # 実行できなかった）、Git の設定、対象とその共通ディレクトリ。PATH の道具などを足すと、そのたびに別の置き場を開けた（dotfiles など）。
     # 道具が名前を挙げた置き場の下にあれば拒まれ、子のテストは動かず not-run になる（読んだだけの報告として扱われる）。
     # 本体のパッケージが置き場の根・ホームそのもの（~/.codex/bin/codex の 2 つ上は ~/.codex）か、専用ログインの中なら残さない。
-    # Git の設定が置き場の根そのもの（~/.config/git が ~/.ssh を指す symlink）なら残さない
+    # Git の設定が置き場の根そのもの（~/.config/git が ~/.ssh を指す symlink）なら残さない。Git の設定は、ディレクトリとして在るときだけ残す
+    # （symlink の先がディレクトリでもよい。在らない道筋を残すと、~/.config を丸ごとでなく起動の時点の中身ごとに拒み、起動の後にできた
+    # ファイルを子が読める）
     # 移した先（$CODEX_HOME/bin/codex の 2 つ上の、移した CODEX_HOME など）も、既定の置き場と同じく根に数える（#114）
     roots = {Path(os.path.realpath(d)) for d in [Path.home(), config_dir(), *(Path.home() / p for p in SECRET_PLACES),
                                                  *(p for _, _, p in moved_secrets(os.environ, READ_ONLY_SCOPES))]}
@@ -919,7 +921,8 @@ def codex_read_only(scratch: Path, cwd: Path, env: dict) -> tuple[list[str], lis
     binary = Path(os.path.realpath(shutil.which("codex") or "/"))
     package = binary.parent.parent
     keep = [binary, *([package] if package not in roots and login not in package.parents else []),
-            *([gitconf] if (g := Path(os.path.realpath(gitconf := Path.home() / ".config" / "git"))) not in roots and login not in g.parents else []),
+            *([gitconf] if (g := Path(os.path.realpath(gitconf := Path.home() / ".config" / "git"))).is_dir() and g not in roots
+              and login not in g.parents else []),
             cwd, *([git_dir] if git_dir else [])]
     denies = secret_denies(keep, env)
     scratch.mkdir(parents=True, exist_ok=True)
@@ -1346,12 +1349,12 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
             git_dir, why = grok_git_dir(a.cwd)
             if why:
                 return [], env, why
-            # 移した GROK_HOME の bin も、ディレクトリとして在れば、既定の ~/.grok/bin と同じく残す（#114。在らない bin を残すと、移した
-            # GROK_HOME を丸ごと拒まず、起動の時点の中身を 1 つずつ拒む形になり、起動の後にできたファイルを子が読める）
-            # 既定の ~/.grok/bin は、前から、在らなくても残す（~/.grok が、bin の無い移した先と同じ実の道筋を指す構成では、その先は中身ごとの拒否のまま）
-            bins = [Path.home() / ".grok" / "bin", *(p / "bin" for name, _, p in moved_secrets(os.environ, READ_ONLY_SCOPES)
-                                                    if name == "GROK_HOME" and (p / "bin").is_dir())]
-            keep = [Path(os.path.realpath(shutil.which("grok"))), *bins, Path.home() / ".config" / "git",
+            # Grok の bin（既定の ~/.grok/bin と、移した GROK_HOME の bin。#114）と Git の設定（~/.config/git）は、ディレクトリとして在るときだけ
+            # 残す（symlink の先がディレクトリでもよい。在らない道筋を残すと、それを含む置き場を丸ごと拒まず、起動の時点の中身を 1 つずつ
+            # 拒む形になり、起動の後にできたファイルを子が読める）
+            dirs = [Path.home() / ".grok" / "bin", *(p / "bin" for name, _, p in moved_secrets(os.environ, READ_ONLY_SCOPES) if name == "GROK_HOME"),
+                    Path.home() / ".config" / "git"]
+            keep = [Path(os.path.realpath(shutil.which("grok"))), *(d for d in dirs if d.is_dir()),
                     login / "auth.json", a.cwd, *([git_dir] if git_dir else [])]
             home, profile = grok_home(login, "read-only", [], secret_denies(keep, read_only_env(env)))
         if src:
