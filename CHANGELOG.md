@@ -4,6 +4,30 @@ bb-writ を使う人に向けて、バージョンごとに変わったことを
 
 commit ごとの細かい変更は、各バージョンの末尾の「commit の一覧」（前のバージョンのタグとの比較）で見られる。
 
+## 0.41.0 - 2026-12-02
+
+### 変えたこと
+
+- 対話の Claude Code のセッションでは、`launch.py --wait` を `--seconds` なしで呼んだときの上限を 1800 秒にする（#116）。どれも終わらないまま 180 秒を過ぎると、呼び出しは背景のタスクに回り、指揮者は返答を終えて、待ちの終わりの知らせで起こし直される。これまでは約 170 秒ごとに何も終わらないまま返り、そのたびに指揮者が会話の全部を読み直していた（入口の指揮者が読み直した文脈の約 15% が、この空振りの後の呼び出しだった）。非対話の実行（`claude -p` など）と、`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` が立っているセッションは、今までどおり 170 秒。Codex・Grok Build の子には、対話かを見分ける変数を渡さない。待つたびに、指揮者を呼んだセッションへ定型の途中の知らせが 1 ターン届く。指揮者は最後の報告を、Claude Code が案内する報告の道具で渡す。
+- 子に渡す環境が認証情報の置き場を動かしても、launcher の拒否がそれに追従する（#114・#113）。認証情報の置き場の表の行ごとに、その置き場を動かす環境変数（`XDG_CONFIG_HOME`・`GH_CONFIG_DIR`・`GNUPGHOME`・`AWS_SHARED_CREDENTIALS_FILE`・`DOCKER_CONFIG`・`KUBECONFIG`・`NETRC`・`CLAUDE_CONFIG_DIR`・`CODEX_HOME`・`GROK_HOME` など）を持たせ、移した先を、Claude Code の書く子と読み取り専用の子、Codex・Grok Build の読み取り専用の子の読みから拒む。これまでは、移した先の gh・docker・kube・gpg などの認証情報を子が読めた。
+  - Claude Code の書く子には、変数を渡したまま移した先を拒む。相対の値（`~` で始まる値も）の変数は書く子に渡さない。移した先が対象・作業の記録・Git のディレクトリを含むなら、書く子を起動しない（`unavailable`）。
+  - `XDG_CONFIG_HOME` を付け替えた構成では、Claude Code の書く子が読む Git の設定の置き場を `$XDG_CONFIG_HOME/git` にし、その中の `credentials`（git の credential store）は拒む。付け替えていない構成の `~/.config/git/credentials` も拒むようにした。
+  - 読み取り専用の Codex・Grok Build の子の「残すもの」から、在らない `~/.grok/bin`・`~/.config/git` を外した。これまでは、そのせいで `~/.grok`・`~/.config` が丸ごとでなく、起動の時点の中身ごとに拒まれていた。
+- launcher が調べる Git の全体の設定のファイルを、読み取り専用の子の git がその子に渡す環境で読むとおりに数える（#110）。`~/.gitconfig` と `~/.config/git/config` が両方在る構成でも、両方を数える。読み取り専用の子には、これまでどおり `XDG_CONFIG_HOME` を渡さない。
+- 範囲の外の判定に、比べる基準と目的との照合を置いた（#115）。「この変更」は、届ける先との merge-base から HEAD までの仕事の全体（PR なら全部の往復）。前から在る欠陥でも、この変更が起きやすさか害の大きさを大きくしたものは、触ったファイルの外でも範囲の中。範囲の外の候補には、直さなくても目的と完了の条件に届くことと、この変更が無くても在りその害を変えていないことを書き、書けない候補は範囲の中として同じ仕事で直す。監査役は候補ごとにこれを照らし、通らなければ届けさせない。これまでは「触っていない」「前から在る」だけで候補に回り、直すべきものが Issue になっていた。
+- bb-writ 自身の実機の検査 `tests/verify_sandbox_live.py` に、置き場を移した構成の場面（`claude-write-xdg`・`claude-write-moved`・`claude-read-only-moved`・`grok-read-only-moved`・`codex-read-only-moved`）を足した。
+
+### 守らないこと
+
+- 対話のセッションで、記録を書かずに止まった launcher（KILL など）や、報告のファイルを書かずに終わった子には、上限の約 1800 秒まで気づかないことがある（#120）。Desktop・Web・IDE・SDK の待ち方は確かめていない。
+- 置き場を移す変数のうち、表に無いもの（`PGPASSFILE`・`REGISTRY_AUTH_FILE`・`HF_HOME` など）、道具の設定ファイルの中の指定、`HOME` が passwd のホームと違う構成、相対の値・`~名前` の値が指す先、起動の時点で無い先、`XDG_STATE_HOME`・`XDG_CACHE_HOME`・`XDG_RUNTIME_DIR`・`XDG_*_DIRS`、接続先を渡す変数（`SSH_AUTH_SOCK`・`DOCKER_HOST` など）、`credential.helper` の `--file` を環境で指す形。理由は `scripts/launch.py` の `moved_secrets` の docstring にある。
+- Codex・Grok Build の書く子には、移した先も既定の置き場も、読みの拒否を掛けない（前から）。
+- 読み取り専用の子の git は、付け替えた `$XDG_CONFIG_HOME/git` でなく `~/.config/git` を読む。全体の設定を `$XDG_CONFIG_HOME/git/config` にだけ置いた構成では、読み取り専用の子の git は全体の設定なしで動く（#119）。
+- 範囲の外の判定の文に、読んだモデルが従うかは、実際の仕事では流していない。境の定義は、要約の後に戻る入口の本体の先頭の外に在る（#122）。
+- 置き場を移した構成の実機の場面は、macOS では流していない。`codex-read-only-moved` は、Codex の子が拒まれた先を読みに行かず、判定できないことがある。
+
+commit の一覧：https://github.com/B16B1RD/bb-writ/compare/bb-writ--v0.40.0...bb-writ--v0.41.0
+
 ## 0.40.0 - 2026-12-01
 
 ### 変えたこと
