@@ -2363,7 +2363,8 @@ def wait_main(argv: list[str]) -> int:
     ap.add_argument("out", type=Path, nargs="*")
     ap.add_argument("--file", type=Path, action="append", default=[])
     ap.add_argument("--seconds", type=float, default=None,
-                    help=f"待つ上限（既定 {WAIT_SECONDS_UNATTENDED} 秒。対話の Claude Code のセッション〔{WAIT_ATTENDED_VARIABLE}=1〕では {WAIT_SECONDS_ATTENDED} 秒）")
+                    help=f"待つ上限（既定 {WAIT_SECONDS_UNATTENDED} 秒。対話の Claude Code のセッション〔{WAIT_ATTENDED_VARIABLE}=1〕では "
+                         f"{WAIT_SECONDS_ATTENDED} 秒。ただし {WAIT_NO_BACKGROUND_VARIABLE} が立てば {WAIT_SECONDS_UNATTENDED} 秒）")
     a = ap.parse_args(argv)
     if not a.out and not a.file:
         ap.error("待つ launcher の out か --file を 1 つ以上渡す")

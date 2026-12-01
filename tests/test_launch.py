@@ -9421,9 +9421,10 @@ launch.claude_reads = claude_reads
 
 
 def wait_env(attended, **more):
-    """--wait を実プロセスで呼ぶ環境。回す環境（対話の Claude Code のセッションか、CI か）の CLAUDE_CODE_SESSION_ATTENDED を外し、
+    """--wait を実プロセスで呼ぶ環境。回す環境（対話の Claude Code のセッションか、launcher の Claude Code の子か、CI か）の
+    CLAUDE_CODE_SESSION_ATTENDED と CLAUDE_CODE_DISABLE_BACKGROUND_TASKS（立つと既定が 170 秒になる）を外し、
     attended が None でなければその値にする。"""
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ATTENDED"}
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")}
     if attended is not None:
         env["CLAUDE_CODE_SESSION_ATTENDED"] = attended
     return {**env, **more}
@@ -9560,13 +9561,15 @@ class TestWait(unittest.TestCase):
             helps[value] = p.stdout
         self.assertEqual(helps["1"], helps[None], "launch.py --wait --help の文が、CLAUDE_CODE_SESSION_ATTENDED=1 と変数の無い環境で違う")
         self.assertEqual(helps["0"], helps[None], "launch.py --wait --help の文が、CLAUDE_CODE_SESSION_ATTENDED=0 と変数の無い環境で違う")
-        for phrase in (f"既定 {launch.WAIT_SECONDS_UNATTENDED} 秒", f"CLAUDE_CODE_SESSION_ATTENDED=1〕では {launch.WAIT_SECONDS_ATTENDED} 秒"):
+        for phrase in (f"既定 {launch.WAIT_SECONDS_UNATTENDED} 秒", f"CLAUDE_CODE_SESSION_ATTENDED=1〕では {launch.WAIT_SECONDS_ATTENDED} 秒",
+                       f"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS が立てば {launch.WAIT_SECONDS_UNATTENDED} 秒"):
             self.assertTrue(phrase in helps[None], f"launch.py --wait --help が「{phrase}」と言わない:\n{helps[None]}")
 
     def test_the_attended_wait_in_the_texts_matches_the_launcher(self):
         # 対話のセッションの上限（WAIT_SECONDS_ATTENDED）を言う文が、launcher の値と同じであることを見る。170 の側を見る
         # test_the_default_wait_fits_in_the_foreground_limit_of_a_background_subagent と同じ形: --help の「〕では N 秒」、wait_main の
-        # docstring の「セッションでは N、」、delegate の「最大 N 秒待つ」、AGENTS.md の `launch.py --wait ` の行の「N 秒まで待ち」。
+        # docstring の「セッションでは N、」、delegate の「最大 N 秒待つ」と待ち方の文の「対話のセッション（その変数が `1`）では N 秒まで待つ」、
+        # AGENTS.md の `launch.py --wait ` の行の「N 秒まで待ち」。
         # 守らない範囲: ほかの言い回しで書いた 1800（この形の句を残して、別の文に違う値を書き足す書き換え）は見ない。
         launch = load_launch()
         limit = launch.WAIT_SECONDS_ATTENDED
@@ -9575,12 +9578,14 @@ class TestWait(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         found = re.findall(r"〕では\s+(\d+)\s*秒", p.stdout)
         self.assertEqual(found, [str(limit)], f"launch.py --wait --help の対話のセッションの上限が {limit} 秒の 1 つでない（読めた値: {found}）")
-        texts = {"wait_main の docstring": (launch.wait_main.__doc__ or "", f"セッションでは {limit}、"),
-                 "skills/delegate/SKILL.md": ((ROOT / "skills" / "delegate" / "SKILL.md").read_text(encoding="utf-8"), f"最大 {limit} 秒待つ")}
+        delegate = (ROOT / "skills" / "delegate" / "SKILL.md").read_text(encoding="utf-8")
         rows = [line for line in (ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines() if line.startswith("| ") and "`launch.py --wait " in line]
         self.assertEqual(len(rows), 1, "AGENTS.md の規則の表に、launch.py --wait の行が 1 つでない")
-        texts["AGENTS.md の launch.py --wait の行"] = (rows[0], f"{limit} 秒まで待ち")
-        for name, (text, phrase) in texts.items():
+        texts = (("wait_main の docstring", launch.wait_main.__doc__ or "", f"セッションでは {limit}、"),
+                 ("skills/delegate/SKILL.md の「`--wait` の結果の読み方」", delegate, f"最大 {limit} 秒待つ"),
+                 ("skills/delegate/SKILL.md の待ち方の文", delegate, f"対話のセッション（その変数が `1`）では {limit} 秒まで待つ"),
+                 ("AGENTS.md の launch.py --wait の行", rows[0], f"{limit} 秒まで待ち"))
+        for name, text, phrase in texts:
             self.assertTrue(phrase in text, f"{name} が、対話のセッションの --wait の上限 {limit} 秒を「{phrase}」の形で言わない")
 
     def test_the_default_wait_fits_in_the_foreground_limit_of_a_background_subagent(self):
@@ -9661,7 +9666,8 @@ class TestWait(unittest.TestCase):
         ranges = (("`Agent` の子を待つ間は、返答を終えない", "待つループを自分で書かない。",
                    ("--wait --file", "`timeout` 180000", f"約 {default[0]} 秒", "返答を終えてよいのは、下の `--wait` の呼び出しが背景に回ったと返したときだけ",
                     "`delegate` の「待ち方と止め方」の「`--wait` の結果の読み方」")),
-                  ("1 回の前景の実行は", "報告は最後の 1 回にすること", ("1 回の前景の実行は 170 秒までにし", "170 秒までの前景の呼び出し", "`timeout` には 180000", "`run_in_background`")))
+                  ("1 回の前景の実行は", "報告は最後の 1 回にすること", ("1 回の前景の実行は 170 秒までにし", "170 秒までの前景の呼び出し", "`timeout` には 180000", "`run_in_background`",
+                   "`--seconds 170` を渡すこと")))
         for start, end, musts in ranges:
             with self.subTest(start=start):
                 for name, text in texts.items():
