@@ -130,7 +130,8 @@ def state_dir() -> Path:
 
 
 # 子に読ませない、ホームの下の認証情報の置き場（gh・dotenvx の鍵・専用ログインは ~/.config の下）。書く子にも効く
-# （Claude Code の書く子には、secret_reads が、Git の設定と、その下に在る launcher 自身の scripts だけを戻す）。
+# （Claude Code の書く子には、secret_reads が、付け替えた $XDG_CONFIG_HOME も拒み、Git の設定の置き場と、その下に在る launcher 自身の
+# scripts だけを戻す）。
 # ~/.local/share 全体は拒否しない（uv・mise・pipx の道具がそこにある）
 SECRET_PLACES = (".config", ".ssh", ".gnupg", ".aws", ".docker", ".kube", ".netrc", ".git-credentials", ".local/share/keyrings",
                  ".claude", ".codex", ".grok", ".azure", ".gemini", ".copilot", ".pki")
@@ -160,9 +161,10 @@ def secret_env(env: dict) -> dict:
 # それで動き、git_config_files が子に読ませる設定もそれで決まる（渡さないと、子の git は読ませていない ~/.gitconfig に戻る。#107）。
 # 相対・~ で始まる値もそのまま渡す（利用者の git も、その作業ディレクトリから同じに解く。子の作業ディレクトリは対象なので、対象の中の
 # 同じ道筋のファイルが子の全体の設定になりうる）。
-# XDG_CONFIG_HOME は渡さない。子の拒否と戻しはどれも ~/.config を前提にしている（SECRET_PLACES の .config、戻す ~/.config/git、
+# XDG_CONFIG_HOME は渡さない。読み取り専用の子の拒否と戻しはどれも ~/.config を前提にしている（SECRET_PLACES の .config、戻す ~/.config/git、
 # 拒む ~/.config/git/credentials）ので、渡すと gh の設定（$XDG_CONFIG_HOME/gh）と git の credential store
 # （$XDG_CONFIG_HOME/git/credentials）の探し先が拒否の外へ移る。子の git は ~/.config/git/config を読み、git_config_files もそれを数える（#110）。
+# Claude Code の書く子は違い、絶対の道筋の XDG_CONFIG_HOME を受け取り、secret_reads が拒否と戻しを付け替え先にそろえる（#113）。
 # 渡さない影響: 読み取り専用の子の git は、利用者が付け替えた $XDG_CONFIG_HOME/git の config・ignore・attributes の代わりに
 # ~/.config/git のものを使う（全体の設定が $XDG_CONFIG_HOME/git/config にしか無ければ、子の git は全体の設定なしで動く。git 2.43 で、
 # XDG_CONFIG_HOME の有無で git check-ignore・git status --ignored・git check-attr・git config の結果が 2 つの置き場に従って変わった）
@@ -275,21 +277,31 @@ def secret_reads(cfg: Path, needed: list[Path], env: dict) -> dict:
     """書く子の Bash に読ませない認証情報の置き場（専用ログインの置き場は ~/.config の外にも置ける）と、drvfs のマウント（drvfs_denies。
     needed（子に読ませる場所）・戻す場所・在る Git の全体の設定のファイルを中に含むマウントも丸ごと拒み、そのうちマウントの中に在るものを
     実の道筋で allowRead に戻す。マウントの外に在るものは足さない。その中に入るほかの拒否は、戻した場所の中のものを除いて畳む）。
-    Git の全体の設定のファイルは、env（書く子の環境。親の XDG_CONFIG_HOME も渡る）で数える。
+    Git の全体の設定のファイルは、env（書く子の環境。親の XDG_CONFIG_HOME も、絶対の道筋か空の値なら渡る。相対の値は command が外す）で数える。
+    子の Git の設定の置き場は、git と同じく、env の XDG_CONFIG_HOME が空でなければ $XDG_CONFIG_HOME/git、そうでなければ ~/.config/git。
+    XDG_CONFIG_HOME が空でなく在れば、その置き場そのものも拒む（gh の設定などを含む。~/.config と同じ扱いで、同じ道筋なら重複させない）。
+    Git の設定の置き場の中の credentials（git の credential store の XDG の置き場）も、在れば拒む（戻した中の認証情報）。
     認証情報の置き場から戻すのは 2 つ:
-    Git の設定（~/.config/git）と、拒む置き場の下に在る launcher 自身の scripts（プラグインを普通に入れると ~/.claude の下に在り、
-    子が依頼文どおりの work.py で担当を取って返せなかった。#85）。launcher の置き場のほか（skills など）は戻さない。
-    在るものだけを渡す（無い場所を渡すと、sandbox がホームに空の場所を作り、時間切れで止めると残る）。ただし ~/.config/git は綴りが在れば
+    子の Git の設定の置き場と、拒む置き場の下に在る launcher 自身の scripts（プラグインを普通に入れると ~/.claude の下に在り、
+    子が依頼文どおりの work.py で担当を取って返せなかった。#85）。launcher の置き場のほか（skills など）は戻さない。付け替えた構成では
+    ~/.config/git を戻さない（子の git はそこを読まない）。
+    在るものだけを渡す（無い場所を渡すと、sandbox がホームに空の場所を作り、時間切れで止めると残る）。ただし Git の設定の置き場は綴りが在れば
     渡し、行き先の無い symlink でも渡す（変更の前からの形で、sandbox がそれをどう扱うかは確かめていない）。
+    付け替えた $XDG_CONFIG_HOME が子に読ませる場所そのものかそれを含むと、command が書く子を起動しない（拒否に入り、子が読めなくなる）。
     下に在るかは、scripts も拒む置き場も実の道筋に直して比べる（拒む置き場そのものが symlink でも、行き先の下の scripts を戻す。
     Linux の sandbox は、symlink の行き先も拒んだ）。
     守らない範囲: 拒む置き場の中から launcher の置き場へ下りる道筋が symlink で外へ出る（~/.claude/plugins が外への symlink など）と、
     scripts の実の道筋が拒む置き場の下に無いので戻さない。専用ログインの置き場を、ほかの拒む置き場の下に在る launcher の scripts
-    そのものにすると、同じ道筋が許可と拒否に並ぶ。drvfs のマウントの守らない範囲は drvfs_denies。"""
-    git = Path.home() / ".config" / "git"
-    deny = [Path.home() / p for p in SECRET_PLACES if os.path.lexists(Path.home() / p)] + [cfg]
+    そのものにすると、同じ道筋が許可と拒否に並ぶ。drvfs のマウントの守らない範囲は drvfs_denies。拒むのは gh の設定と credential store
+    を含む $XDG_CONFIG_HOME そのものと、その下の Git の設定の置き場の credentials だけで、$XDG_CONFIG_HOME/git の中のほかの名前の
+    認証情報は読める（~/.config/git と同じ）。XDG_CONFIG_HOME の外の XDG の置き場（XDG_DATA_HOME・XDG_STATE_HOME など）は付け替えに
+    そろえない。"""
+    xdg = env.get("XDG_CONFIG_HOME")
+    conf_git = Path(xdg) / "git" if xdg else Path.home() / ".config" / "git"  # 子の git が読む置き場（git と同じ決め方）
+    places = [Path.home() / p for p in SECRET_PLACES] + ([Path(xdg)] if xdg else []) + [conf_git / "credentials"]
+    deny = list(dict.fromkeys(p for p in places if os.path.lexists(p))) + [cfg]
     scripts = Path(__file__).resolve().parent
-    allow = ([git] if os.path.lexists(git) else []) + ([scripts] if any(Path(os.path.realpath(p)) in scripts.parents for p in deny) else [])
+    allow = ([conf_git] if os.path.lexists(conf_git) else []) + ([scripts] if any(Path(os.path.realpath(p)) in scripts.parents for p in deny) else [])
     # 子の git が読む全体の設定のファイル（在るものだけ。env は書く子の環境）も、拒むマウントの中に在れば戻す（マウントの外のものは allowRead に足さない）
     reads = [*needed, *allow, *(f for f in git_config_files(env) if f.is_file())]
     mounts = drvfs_denies(reads, reopen=True)
@@ -313,14 +325,15 @@ def git_config_files(env: dict) -> set[Path]:
     守らない範囲: includeIf の条件（gitdir: など）は launcher の作業ディレクトリで評価するので、対象でだけ合う条件の先の入れ子は拾わない
     （子の git がその設定を読めないだけ）。GIT_CONFIG_GLOBAL が相対・~ で始まる値のとき、include の列挙は launcher の作業ディレクトリから
     解いたファイルを読み、その include の先を一覧に入れる（子の git が同じファイルを読むとは限らない）。GIT_CONFIG_GLOBAL が在るとき、git は
-    ~/.config/git/config も読まないが、~/.config/git は ignore・attributes の置き場でもあるので、今までどおり丸ごと読ませる（この一覧の外。
-    中の config は、子の git が使わなくても読める）。付け替えた先が子に読ませない場所に在ると、一覧には入るが子は読めず、子の git は
+    ~/.config/git/config も読まないが、子の Git の設定の置き場（~/.config/git。Claude Code の書く子では、付け替えた $XDG_CONFIG_HOME/git）は
+    ignore・attributes の置き場でもあるので、今までどおり丸ごと読ませる（この一覧の外。中の config は、子の git が使わなくても読める）。付け替えた先が子に読ませない場所に在ると、一覧には入るが子は読めず、子の git は
     全体の設定なしで動く（拒む置き場を Git の設定のファイルより優先する。include の先が ~/.ssh に在るときと同じ）: ~/.config/git の外の
     認証情報の置き場（~/.config の下など）と bb-writ の設定の置き場は、読み取り専用の子も Claude Code の書く子（前から）も読めず、
     ホームの下の symlink を通る道筋と bb-writ の状態の置き場は、読み取り専用の Claude Code の子が読めない。読み取り専用の子には
     XDG_CONFIG_HOME を渡さない（READ_ONLY_ENV）ので、その子の git は、利用者が付け替えた $XDG_CONFIG_HOME/git/config を使わず
-    ~/.config/git/config を読む（前からの振る舞い。一覧もそれに合わせる）。XDG_CONFIG_HOME が相対の値のとき（書く子だけに渡る）、一覧は
-    launcher の作業ディレクトリから解いたファイルを数え、子の git は子の作業ディレクトリから解く。HOME が相対の値のときも同じ。HOME が空の値（書く子だけ。読み取り専用の子は起動しない）のとき、一覧は GIT_CONFIG_GLOBAL も XDG_CONFIG_HOME も無ければ全体の設定を何も数えない。2 つの
+    ~/.config/git/config を読む（前からの振る舞い。一覧もそれに合わせる）。相対の XDG_CONFIG_HOME は、どの子にも渡さない（Claude Code の書く子からは
+    command が外す）ので、一覧も子の git も ~/.config/git/config を読む。HOME が相対の値のとき（書く子だけに渡る）、一覧は
+    launcher の作業ディレクトリから解いたファイルを数え、子の git は子の作業ディレクトリから解く。HOME が空の値（書く子だけ。読み取り専用の子は起動しない）のとき、一覧は GIT_CONFIG_GLOBAL も XDG_CONFIG_HOME も無ければ全体の設定を何も数えない。2 つの
     全体の設定にまたがる includeIf の条件（一方の全体の設定の値を、もう一方の includeIf hasconfig: が見る形）は、ファイルを 1 つずつ
     数えるので評価されず、その先の入れ子を拾わない（子の git がその設定を読めないだけ）。"""
     g = env.get("GIT_CONFIG_GLOBAL")
@@ -1116,6 +1129,18 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
             if why:
                 return [], env, why
             needed = [a.cwd, work_record(a.cwd), *([own, common] if own else []), Path(__file__).resolve().parents[1]]
+            # XDG_CONFIG_HOME は渡したまま、secret_reads が拒否と戻しを付け替え先にそろえる（渡さないと、全体の設定が
+            # $XDG_CONFIG_HOME/git/config にしか無い利用者で、子の git が user.name などを失う）。相対の値は外す（XDG Base Directory の
+            # 仕様は無効として無視するよう求める。外すと子の道具は ~/.config を見て、その拒否に入る）。空の値は git と同じく無いものとして渡す
+            xdg = env.get("XDG_CONFIG_HOME")
+            if xdg and not os.path.isabs(xdg):
+                del env["XDG_CONFIG_HOME"]
+            elif xdg:
+                real = Path(os.path.realpath(xdg))
+                inside = [p for p in needed if real == (r := Path(os.path.realpath(p))) or real in r.parents]
+                if inside:
+                    return [], env, (f"XDG_CONFIG_HOME（{xdg}）が、書く子に読ませる場所 {inside[0]} そのものかそれを含むので、"
+                                     "拒否に入り、子がそれを読めない。XDG_CONFIG_HOME を対象・作業の記録・Git のディレクトリ・launcher の置き場の外にする")
             # 入口 bb-writ:bb-writ は、呼ぶたびに fork した指揮者（frontmatter の model）を立てる。子が呼ぶと、子の中に
             # もう 1 人の指揮者が立つので拒む（本体 bb-writ:conduct とほかのスキルは呼べる。読み取り専用の子も同じ）
             settings = {"permissions": {"deny": ["Skill(bb-writ:bb-writ)"]},
