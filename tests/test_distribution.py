@@ -79,8 +79,8 @@ class TestSkills(unittest.TestCase):
                 text = (ROOT / "skills" / entry / "SKILL.md").read_text(encoding="utf-8")
                 head = text.split("---", 2)[1]
                 self.assertIn("\ncontext: fork\n", head)
-                self.assertIn("\nmodel: fable\n", head)
-                # effort を書かないと、指揮者は利用者の設定の effort で動いた（#96）。値は、Fable の指揮者で比べて決めた medium。
+                self.assertIn("\nmodel: opus\n", head)  # Fable の指揮者は呼び出しのたびに約 200k を読み直し、週の枠を 1 日で半分使った。Fable は審査役などの席で使う
+                # effort を書かないと、指揮者は利用者の設定の effort で動いた（#96）。値は、Fable の指揮者で比べて決めた medium（Opus の指揮者では測っていない）。
                 # 同じ鍵の 2 回書きは後ろが勝ちうるので、1 つだけであることも見る
                 self.assertEqual(re.findall(r"^effort:\s*(\S+)\s*$", head, re.M), ["medium"])
                 paragraphs = [p for p in skill_body(self, text, entry).split("\n\n") if p.strip() and not p.lstrip().startswith("#")]

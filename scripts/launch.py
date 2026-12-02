@@ -70,7 +70,7 @@ from work import checkout_or_none, claude_staging_only, field_texts, record_at, 
 # 最も難しい依頼（設計、大きな移行・リファクタリング、長い無人実行）を任せる書く子（--hardest）は最上段。
 # Haiku は報告の形を守れないことが多いので入れない。Claude の審査役は Opus high（Fable medium は欠陥のある変更 3 つを各 2 回審査させて Opus high より多くを挙げたが、
 # 周ごとに文の指摘を出し続け、利用者の Fable の週の枠を使い切った。2026-11）。
-# 監査役は Opus high（Opus medium は見落とした）。Claude の書く子は Opus high（指揮者は fork した Fable で、成果物は書く子が書く）。
+# 監査役は Opus high（Opus medium は見落とした）。Claude の書く子は Opus high（指揮者は fork した子で、成果物は書く子が書く）。
 CHOICES = {
     "audit": {"claude": ("opus", "high"), "codex": ("gpt-6-sol", "medium"), "grok": ("grok-4.7", "medium")},
     "interrogate": {"claude": ("opus", "high"), "codex": ("gpt-6-sol", "medium"), "grok": ("grok-4.7", "medium")},

@@ -11,7 +11,7 @@ https://github.com/user-attachments/assets/dd9c669e-0d1e-4645-a631-ea70809b345a
 基本機能に要るもの。基本機能は、手元で調べる・直す・確かめて、手元のブランチに入れるまでの使い方。push・PR まで頼む場合と、`delegate`・`interrogate`・`reflect`・`playbook-eval` を使う場合は、[任意機能の準備](#任意機能の準備)も要る。
 
 - OS：Linux・macOS・WSL2。Windows のネイティブ環境（PowerShell など）は対象外。入口がファイルに書く前に実行する `scripts/work.py` が、Unix にしか無い `fcntl` を使うので動かない。読むだけの使い方も、ネイティブ環境では確かめていない。Windows では、WSL2 の中に CLI を入れて、その中で起動する。
-- CLI：Claude Code・Codex・Grok Build のどれか 1 つ。Claude Code では、入口は Fable で動く別の子（指揮者）として立つので、Fable を使えるアカウントを前提にする。Fable を使えずに入口が止まるときは、入口の代わりに本体を名前で呼ぶ（[Claude Code で Fable を使えないとき](#claude-code-で-fable-を使えないとき)）。入口が別の子として動くことを確かめたバージョンは、2.1.328 と 2.1.329。
+- CLI：Claude Code・Codex・Grok Build のどれか 1 つ。Claude Code では、入口は Opus で動く別の子（指揮者）として立つ。入口の子がモデルのエラーで止まるときは、入口の代わりに本体を名前で呼ぶ（[Claude Code で入口の子が止まったとき](#claude-code-で入口の子が止まったとき)）。入口が別の子として動くことを確かめたバージョンは、2.1.328 と 2.1.329。
 - Python：3.9 以上を `python3` で起動できること。標準ライブラリだけを使うので、パッケージは要らない。macOS では、Command Line Tools に付く `python3`（3.9）で足りる。
 - git：2.38 以上（`git --version`）。タスクの作業場所の一覧に 2.36、squash・rebase で統合した後の片付けの確認に 2.38 で入った機能を使う。macOS では、Command Line Tools に付く `git` がこれ以上なら足りる（macOS 15 の Command Line Tools は 2.39.5 と報告されているが、手元では確かめていない）。
 - GitHub CLI（`gh`、ログイン済み）：Issue・PR を名指しして頼むときと、push・PR などの外部操作の前にアカウントと書き込み権限を確かめるときに使う。gh が無いと、名指しした Issue・PR の本文とコメントを読めず、GitHub への外部操作はこの確かめで止まる。Issue・PR を名指しせずに、リポジトリを読む・手元で直すだけなら要らない。
@@ -88,34 +88,18 @@ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude -p "/bb-writ:bb-writ <依頼>" --o
 
 Claude Code の非対話の実行では、指揮者が終わるまで待って結果を返し、同じ指揮者への追加の依頼はできない。
 
-### Claude Code で Fable を使えないとき
+### Claude Code で入口の子が止まったとき
 
-Claude Code では、入口 `bb-writ` と探索の入口 `unknowns` は、Fable で動く別の子として立つ。その子が Fable を使えずにモデルのエラーで終わると、依頼は進まない。Fable の利用枠が尽きている間も、Fable を使えないときに当たる。そのときは、入口の代わりに本体（進め方の全文を持つスキル）を、次のとおりに名前で呼ぶ。
+Claude Code では、入口 `bb-writ` と探索の入口 `unknowns` は、Opus で動く別の子として立つ（Fable は、審査役や最も難しい依頼の書く子など、launcher が立てる子の席で使う）。その子がモデルのエラー（利用枠が尽きた、使えないモデルなど）で終わると、依頼は進まない。そのときは、入口の代わりに本体（進め方の全文を持つスキル）を、次のとおりに名前で呼ぶ。
 
 - 入口 `bb-writ` の代わり：`/bb-writ:conduct <依頼>`
 - 探索の入口 `unknowns` の代わり：`/bb-writ:explore <題>`
 
-本体は、入口と違って、別の子として立たない。呼んだセッションが、そのセッションのモデルと effort で進める。`conduct` を呼んだセッションは、指揮者になる。返事と追加の依頼は、そのセッションの入力欄に打つ。Fable を使えるようになったら（利用枠が戻ったら）、次の依頼からは、元どおり入口を呼ぶ。
+本体は、入口と違って、別の子として立たない。呼んだセッションが、そのセッションのモデルと effort で進める。`conduct` を呼んだセッションは、指揮者になる。返事と追加の依頼は、そのセッションの入力欄に打つ。混雑や通信など一時的なエラーなら、本体を呼ばずに、入口を呼び直す。どちらの依頼にも、前の指揮者が失敗で止まったことを書く（続きのセッションが、止まった指揮者の担当を `--holder-stopped` で引き取る根拠になる）。
 
-入口が止まったとき、どう見えるか：
+入口 `bb-writ` の指揮者が失敗して終わると、親のセッションが、失敗したことと次の手を伝えて止まる。案内の hook（`scripts/conductor_hint.py`）と入口の説明が、親にそう求める。ただし、従うかは親のモデルしだい。親が依頼を自分で進め始めたら、止めて、次の手を自分で打つ。親が進めた分には、作業場所の確保も検証も掛からない。探索の入口 `unknowns` の子の失敗は、hook が見分けない。`unknowns` の説明が、本体を名前で呼ぶよう伝えることを親に求める。非対話の実行（`claude -p`）では、エラーの文が結果として返るだけで、仕事は進まない。
 
-- エラーの文：Claude Code が入口のモデルを解決できないときは、`There's an issue with the selected model (<名前>). It may not exist or you may not have access to it.` で始まる文になる。利用枠が尽きたときの文は、これと同じとは限らない。
-- 対話：入口 `bb-writ` の指揮者が失敗して終わると、親のセッションが、失敗したことと次の手を伝えて止まる。次の手は、本体を名前で呼ぶか、入口を呼び直すかの 2 つ（どちらの依頼にも、前の指揮者が失敗で止まったことを書く。続きのセッションが、止まった指揮者の担当を `--holder-stopped` で引き取る根拠になる）。案内の hook（`scripts/conductor_hint.py`）と入口の説明が、親にそう求める。ただし、従うかは親のモデルしだい。親が依頼を自分で進め始めたら、止めて、次の手を自分で打つ。親が進めた分には、作業場所の確保も検証も掛からない。
-- 対話で、探索の入口 `unknowns` の子がモデルのエラーで失敗したとき：hook は、この失敗を見分けない。`unknowns` の説明が、本体を名前で呼ぶよう伝えることを親に求める。
-- 非対話の実行（`claude -p`）：エラーの文が結果として返るだけで、仕事は進まない。
-
-本体を呼ばなくてよいとき：
-
-- Claude Code の設定の `availableModels`（使えるモデルの一覧）が Fable を外しているとき：入口は止まらず、指揮者は代わりのモデルで動く（この動きと代わりのモデルの選び方は、公式の文書の [Restrict model selection](https://code.claude.com/docs/en/model-config#restrict-model-selection) と [When an allowlist blocks a subagent model](https://code.claude.com/docs/en/sub-agents#when-an-allowlist-blocks-a-subagent-model) の節）。
-- 混雑や通信など一時的なエラーで指揮者が失敗したとき：本体を呼ばずに、入口を呼び直す（依頼に、前の指揮者が失敗で止まったことを書く）。
-- bb-writ が立てる子が Fable を使えないとき：動きは [`delegate`](skills/delegate/SKILL.md) の「モデルと effort」に、確かめた範囲は[専用ログインの細部](docs/dedicated-login.md#子が-fable-を使えないとき)にある。
-
-どこまで確かめたか：
-
-- 本体を名前で呼んで進むことは、`conduct` は Claude Code 2.1.329 で、`explore` は 2.1.330 で確かめた。本体 `conduct` の説明（description）には「依頼は入口 `bb-writ` で受け、ここでは直接受けない」とある。利用者が名前で呼んだときは、この説明のままで進んだ。
-- 利用枠が尽きたログインで確かめたのは、対話で入口 `bb-writ` の指揮者が失敗して終わり、親のセッションが失敗と次の手を伝えるところまで。
-- Fable を使えないアカウントそのものでの動きは、入口 `bb-writ` も探索の入口 `unknowns` も確かめていない。代わりに、入口のモデルの指定を解決できない名前に書き換えた写しで確かめた。上のエラーの文と非対話の動きは、この写しでのもの（Claude Code 2.1.332 で確かめた）。
-- claude.ai の管理画面でモデルを止める組織の制限（`availableModels` とは別の仕組み）での入口の動きは、確かめていない。
+bb-writ が立てる子が Fable を使えないときの動きは、[`delegate`](skills/delegate/SKILL.md) の「モデルと effort」に、確かめた範囲は[専用ログインの細部](docs/dedicated-login.md#子が-fable-を使えないとき)にある。
 
 ## 並行して開発する
 
@@ -192,17 +176,17 @@ Claude Code では、変更を書く依頼の成果物を、入口（指揮者�
 
 検証役・審査役・確かめ役・返す前の判定の子の 4 つを、この README ではまとめて「判定を任せる子」と呼ぶ。4 つとも読み取り専用で立つ。
 
-- 入口の本体：`conduct`（進め方の全文。入口が呼ぶ。自分で名前を打って呼ぶのは、Claude Code で、Fable を使えずに入口が進まないときだけ。[Claude Code で Fable を使えないとき](#claude-code-で-fable-を使えないとき)）。
+- 入口の本体：`conduct`（進め方の全文。入口が呼ぶ。自分で名前を打って呼ぶのは、Claude Code で、入口の子がモデルのエラーで止まったときだけ。[Claude Code で入口の子が止まったとき](#claude-code-で入口の子が止まったとき)）。
 
 - 手引き：`playbook-investigation`（読んで答える）・`playbook-bug`（不具合を直す）・`playbook-feature`（振る舞いを足す・変える）・`playbook-docs-skill`（文書・スキルを直す）・`playbook-verify`（確かめて返す。検証の条件の全文）・`playbook-deliver`（担当・記録・push や PR などの外部操作・PR のレビューへの応え方）・`playbook-parallel`（タスクごとの作業場所の確保・再開・統合・片付け）・`playbook-session-pickup`（続きを引き受ける）・`playbook-pause-safely`（安全に止める）・`playbook-eval`（スキルや設定の変種を同じ依頼で走らせ、目隠しで比べる）。
 - 委任と審査：`delegate`（別系統の CLI の起動）、`interrogate`（2 系統の審査役）。
 - 検証：`create-verification-skill`（対象のリポジトリに検証スキルを作って 1 回通す）、`create-formal-verification-skill`（順序・途中の死・再開の約束を全部の順序で確かめる検査を作る。pstack の同名のスキルの考え方から書き直した）、`create-property-test-skill`（入力の形・文字コード・大きさの約束を、揺れの一覧を組み合わせた多数の入力で確かめるプロパティテストを作る）。
 - 学び：`reflect`（振り返って行き先へ送る）、`correct`（繰り返す誤りを起こせなくする）。
-- 探索：`unknowns`（実装前に、盲点の洗い出しや案の比較をする）。入口 `bb-writ` と同じく、Claude Code では Fable で動く別の子として立ち、進め方の全文は本体 `explore` にある。使い方は[スキルの使い方](docs/skills.md)の「3. unknowns（実装の前の探索）」にある。
+- 探索：`unknowns`（実装前に、盲点の洗い出しや案の比較をする）。入口 `bb-writ` と同じく、Claude Code では Opus で動く別の子として立ち、進め方の全文は本体 `explore` にある。使い方は[スキルの使い方](docs/skills.md)の「3. unknowns（実装の前の探索）」にある。
 - 原則：1 本ずつ別のスキル `principle-*`（18 本）。本体の「原則の索引」から、仕事の局面に当たるものだけを呼ぶ。
 - hook（Claude Code）：2 つある。Codex と Grok Build では、守りの hook は何も止めない（関門（push・PR の前の照合。`work.py op run`）を通さずに外へ出さないことは、入口のスキルの文が求める）。案内の hook は案内を足さない（この 2 つの CLI では入口が呼んだセッションの中で動くので、案内が要らない）。
   - 守りの hook：入口 `bb-writ` か本体 `conduct` を呼んだセッション（入口が立てた指揮者とその子孫を含み、指揮者が launcher で立てる子は含まない）で、関門を通さない普段の書き方の `git push`・`gh pr create`・`gh pr merge`・`gh release create` を拒否する。探索の入口 `unknowns` だけを呼んだセッションは、対象でない。範囲と止めない書き方は `scripts/push_guard.py` の docstring にある。
-  - 案内の hook（`scripts/conductor_hint.py`）：入口か探索の入口 `unknowns` を呼んだセッションで、子への返事と続きの依頼は、親が自分で進めずに、印を付けた原文で SendMessage で子に渡すよう、親のセッションに案内する。案内だけで入力は止めず、従うかは親のモデルしだい。入口の指揮者が失敗して終わったときの案内は [Claude Code で Fable を使えないとき](#claude-code-で-fable-を使えないとき)にあり、詳しくは [`delegate`](skills/delegate/SKILL.md) の「指揮者への返事（案内の hook）」にある。
+  - 案内の hook（`scripts/conductor_hint.py`）：入口か探索の入口 `unknowns` を呼んだセッションで、子への返事と続きの依頼は、親が自分で進めずに、印を付けた原文で SendMessage で子に渡すよう、親のセッションに案内する。案内だけで入力は止めず、従うかは親のモデルしだい。入口の指揮者が失敗して終わったときの案内は [Claude Code で入口の子が止まったとき](#claude-code-で入口の子が止まったとき)にあり、詳しくは [`delegate`](skills/delegate/SKILL.md) の「指揮者への返事（案内の hook）」にある。
 
 ## 任意機能の準備
 
