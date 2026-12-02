@@ -9,46 +9,57 @@ description: 入口 bb-writ の手順 5 で、feature・bug・docs-skill の手�
 
 依頼に合う feature・bug・docs-skill の手引きを先に読み、実際に書く段階でこの手引きを使う。
 
-Claude Code 同士・Codex 同士・混在を区別しない。作業の単位はタスクで、担当の名前はホストと session ID。1 タスクに 1 worktree・1 ブランチを割り当てる。担当が違うタスク同士は並行し、同じリポジトリへのローカル統合は直列にする。工程の判断はエージェントが行い、補助コードは作業場所の確保・排他・保存先と commit の照合だけを担う。
+作業の単位はタスクで、担当の名前はホストと session ID。1 タスクに 1 worktree・1 ブランチ。担当が違うタスクは並行し、同じリポジトリへのローカル統合は直列にする。補助コードは作業場所の確保・排他・保存先と commit の照合だけを担い、工程はエージェントが決める。
 
-`work.py` はプラグインの `scripts/work.py`。Claude Code は `${CLAUDE_PLUGIN_ROOT}/scripts/work.py`、Codex・Grok Build はこの SKILL.md から 2 つ上の `scripts/work.py` を使う。以下の `<work.py>` はその実物に置き換える。Python 3.9 以上、Linux・macOS・WSL2 が前提。
+`<work.py>` はプラグインの `scripts/work.py`（Claude Code は `${CLAUDE_PLUGIN_ROOT}/scripts/work.py`、Codex・Grok Build はこの SKILL.md から 2 つ上）。Python 3.9 以上、Linux・macOS・WSL2 が前提。
 
 ## 始める
 
-1. 元の checkout の規則、ローカルの指示、現在のブランチ・差分を読む。規則が worktree やタスクブランチを許さなければ勝手に書き換えない。元の checkout の未 commit 変更を stash・コピー・commit しない。依頼がその変更を対象とするなら、分離して見えなくなる変更を示して扱いを確認する。
-2. 新規なら `python3 <work.py> task start --dir <元の checkout> --holder "<ホスト> <session>"`。基点は統合先の commit、統合先は呼び出し場所のブランチ（既存タスク内ならそのタスクの統合先）。依頼に別の基点・統合先があれば `--base <commit等> --target <ローカルブランチ>` を付ける。状態ディレクトリの `worktrees/` に作業場所が作られる。呼び出し場所に変更を書かず、返された `dir` で以後の読み書き・検査・commit を行う。出力に `unclosed` があれば、片付けを呼ばれなかったタスクが残っている（「片付ける」の最後）。
-3. `task`・`branch`・`base`・`target`・`token` を記録し、`note.path` に目的・制約・検証条件・session ID を追記する。`task start` は担当も取るので、同じ場所で重ねて `claim` しない。単位ごとに `renew --dir <dir> --token <token>`。拒否されたら書くのをやめる。
-4. worktree では gitignore した設定や依存が存在しないことがある。対象の通常の準備手順を使い、認証情報や利用者の設定を複製しない。DB・ポート・生成先なども共有するなら、対象の仕組みで分ける。commit 前に元の checkout と作業場所の実効 author・committer と Git 設定の適用元を確認する。違いを `--author` や一時の環境変数で隠さない。
+1. 元の checkout の規則・ローカルの指示・ブランチ・差分を読む。規則が worktree やタスクブランチを許さなければ書き換えない。元の checkout の未 commit 変更を stash・コピー・commit しない。依頼がその変更を対象とするなら、分離で見えなくなる変更を示して扱いを確認する。
+2. 新規なら `python3 <work.py> task start --dir <元の checkout> --holder "<ホスト> <session>"`。基点と統合先は呼び出し場所のブランチ（依頼に別の指定があれば `--base <commit等> --target <ローカルブランチ>`）。以後の読み書き・検査・commit は返された `dir` で行う。出力の `unclosed` は「片付ける」の最後。
+3. `task`・`branch`・`base`・`target`・`token` を控え、`note.path` に目的・制約・検証条件・session ID を書く。`task start` は担当も取るので重ねて `claim` しない。単位ごとに `renew --dir <dir> --token <token>`。拒否されたら書くのをやめる。
+4. gitignore した設定や依存は、対象の通常の準備手順で用意し、認証情報や利用者の設定を複製しない。DB・ポート・生成先を共有するなら対象の仕組みで分ける。commit 前に、元の checkout と作業場所の実効 author・committer と Git 設定の適用元を確かめ、違いを `--author` や一時の環境変数で隠さない。
 
-子に書かせるときは、ここまでを親が行って `release` し、その `dir` で書く子を立てる（担当は launcher が子の間だけ取って返す。子は `claim` しない）。再開・統合・片付けも親が行う（`delegate`）。
+子に書かせるときは、ここまでを親が行って `release` し、その `dir` で書く子を立てる（担当は launcher が子の間だけ取る。子は `claim` しない）。再開・統合・片付けも親が行う（`delegate`）。
 
-Git 以外の書く仕事は従来どおり作業場所の `claim` を使う。読むだけの調査は作業場所を作らない。新規タスクか再開かをホスト名だけで推定しない。同じ依頼が再送された可能性があれば、一覧と記録から既存タスクを探す。
+Git 以外の書く仕事は作業場所の `claim` を使う。読むだけの調査は作業場所を作らない。新規か再開かをホスト名だけで推定せず、再送の可能性があれば一覧と記録から既存タスクを探す。
 
 ## 再開する
 
-`python3 <work.py> task list --dir <元の checkout>` でタスク・担当・作業場所・未完了の統合を確認する。目的とブランチ、記録を照合し、同じ仕事なら `task resume --dir <元の checkout> --task <task> --holder "<ホスト> <session>" --take-over`。担当が生きていれば拒否される（利用者が、持ち主は止まったと言ったときだけ `--holder-stopped <理由>` も付けて取る。launcher が書く子のために持つ担当と op run の実行中は、それでも取れない。`playbook-session-pickup` の手順 2）。期限切れ後の担当には新しい token が返る（`--take-over` も `--holder-stopped` も無いと、期限が切れて 24 時間以内の担当は拒否される。持ち主が子を待っているだけかもしれないため。`--take-over` は、利用者に続きか、捨てることを頼まれたタスクにだけ付け、閉じ忘れの片付けでは付けない）。ホストや session が変わっても同じ作業場所と未 commit 変更を保持する。`worktree_branch` が記録したブランチと違う場合（detached HEAD なら null）は、その HEAD と差分を保存しながら中断処理を解決する。再開だけで自動的に checkout し直さない。片付けの途中で停止していた場合は、前の担当が生きていても、保存先を再照合して `completed: true` が返ることがある。その場合は新しい担当 token を取らず、完了として報告する。再開の実作業は `playbook-session-pickup` に従う。
-
-作成途中の停止で作業場所も登録もまだ無い場合は、同じ task resume が記録したブランチ（未作成なら基点）から作成を再開する。一部のファイルや不完全な worktree 登録が残る場合は、task list、`git worktree list --porcelain`、ブランチと差分を照合する。残っているものを自動で作り直したり削除したりしない。元の担当が動作中なら、期限切れだけを理由にそのプロセスと同時に編集しない。統合の補助操作中はファイルロックがあるため、担当の取り直しは Git の終了まで待つ。
+`python3 <work.py> task list --dir <元の checkout>` でタスク・担当・作業場所・未完了の統合を見る。目的・ブランチ・記録を照合し、同じ仕事なら `task resume --dir <元の checkout> --task <task> --holder "<ホスト> <session>" --take-over`。担当が生きていれば拒否される（持ち主は止まったと利用者が言ったときだけ `--holder-stopped <理由>`。`playbook-session-pickup` の手順 2）。`--take-over` は、利用者に続きか捨てることを頼まれたタスクにだけ付け、閉じ忘れの片付けでは付けない。同じ作業場所と未 commit 変更を保ち、自動で checkout し直さない。`worktree_branch` が記録と違えば、HEAD と差分を保ちながら中断を解く。`completed: true` が返れば、片付けが仕上がったので完了として報告する。実作業は `playbook-session-pickup` に従う。作成の途中で止まった残り（一部のファイル・不完全な worktree の登録）は、`task list`・`git worktree list --porcelain`・ブランチと差分で照合し、自動で作り直したり消したりしない。元の担当が動作中なら、期限切れだけを理由に同時に編集しない。
 
 ## ローカルに統合する
 
-対象の規則と依頼がローカル統合を許すときに使う。元の checkout を統合先ブランチに置き、その checkout の通常の担当は解放しておく。そこで別の担当が書いている場合は統合しない。
+対象の規則と依頼が許すときに使う。元の checkout を統合先ブランチに置き、その担当は解放しておく。そこで別の担当が書いていれば統合しない。
 
-1. 統合先の完全な commit ID を取得し、`expected` として記録する。
-2. 自分の作業場所でその commit を取り込む（例: `git merge --no-edit <expected>`）。競合は自分の作業場所で解消する。仕様の矛盾だけ利用者に確認する。
-3. commit 済み・未保存変更なしの状態で、その組み合わせを対象の検査と利用経路で検証する。検証した HEAD の完全な commit ID を `verified` として記録する。
-4. その HEAD を対象に、`playbook-verify` の「返す前の判定」で監査役を立て、届けてよい（`deliver: yes`）と判定した記録を得る（push・PR をしない統合でも要る）。`python3 <work.py> integrate --dir <作業場所> --token <token> --expected <expected> --verified <verified>`。リポジトリ共通の排他中に、担当・ブランチ・両方の差分・統合先・検証した HEAD・その HEAD の監査役の記録を照合して fast-forward する。統合先が進んでいれば終了コード 6。最新の統合先を取り込み、影響する検証を取り直す（HEAD が変われば、監査役も新しい HEAD で立てる）。監査役の記録が無い場合と、元の checkout に書きかけの変更や別の担当がある場合も、変更せず拒否する。専用ログインが無いせいで launcher が監査役を起動できずに `unavailable` で返ったとき（記録の `no_login` が真）は、その記録で `integrate` は通る（push・pr は通らない。鍵だけが無いなど、用意しかけた設定の `unavailable` は数えないので、その `problems` に従って用意を終える）。監査役が sandbox のせいで対象のテストを実行できずに `not-run` で返ったときは、`op run` と同じく、親が HEAD で実行した証拠を記録に書いて `--not-run <理由>` を付ける（`playbook-deliver`）。
+1. 統合先の完全な commit ID を `expected` として控える。
+2. 作業場所でそれを取り込み（`git merge --no-edit <expected>`）、競合は作業場所で解く。仕様の矛盾だけ利用者に確認する。
+3. commit 済み・未保存変更なしで、その組み合わせを検証し、HEAD の完全な ID を `verified` として控える。
+4. その HEAD で、`playbook-verify` の「返す前の判定」の監査役から `deliver: yes` を得る（push しない統合でも要る）。`python3 <work.py> integrate --dir <作業場所> --token <token> --expected <expected> --verified <verified>` が、排他の下で照合して fast-forward する。統合先が進んでいれば終了コード 6 なので、取り込んで検証と監査役を取り直す。専用ログインが無くて監査役が `unavailable`（記録の `no_login` が真）で返った記録なら通る（push・pr は通らない）。監査役が `not-run` なら、`playbook-deliver` のとおり親の証拠を書いて `--not-run <理由>` を付ける。
 
-統合の途中で止まると、共通の統合記録が残る。統合先に書きかけの差分が無ければ、補助コードが実物で閉じる。反映されていなかった記録と、作業場所が消えたタスクの記録は取り消して先へ進む。反映済みで作業場所が残る記録は、そのタスクを再開して、記録にある expected・verified で同じ `integrate` を呼ぶと完了を復元する（別タスクはそれまで進まない）。統合先の書きかけの差分がある場合は、その HEAD・index・差分を照合し、変更を保存してから再開する。`reset --hard` や統合記録の手動削除で通さない。
-
-GitHub の PR・保護ブランチ・マージキューなどの経路を、ローカル統合で迂回しない。外部操作の許可・アカウント確認・記録・`--match-head-commit` は `playbook-deliver` に従う。この `integrate` の排他はローカル統合用で、別 PC や GitHub 上の更新を排他しない。外部の統合先との組み合わせの検証は、対象の CI・必須の最新化・マージキュー等で満たす。
+途中で止まった統合の記録は、補助コードが実物で閉じる。反映済みで作業場所が残るなら、そのタスクを再開して同じ expected・verified で `integrate` を呼ぶ。統合先に書きかけの差分があれば、照合して保存してから再開する。`reset --hard` や記録の手動削除で通さない。GitHub の PR・保護ブランチ・マージキューを、ローカル統合で迂回しない（外部操作は `playbook-deliver`）。
 
 ## 片付ける
 
-中断時は作業場所を残して `release` する。記録と証拠を消さない。依頼で成果ブランチを残す場合も同じ。
+中断時は作業場所を残して `release` する。記録と証拠は消さない。
 
-完了して片付けるときは、変更を含む別のブランチかタグを確認し、`python3 <work.py> task cleanup --dir <作業場所> --token <token> --saved <保存先のブランチかタグ>`。タスクのブランチがそのまま・gitignore したファイルも含めて未 commit 変更なし・未完了操作なし・タスクの変更が保存先に入っていることを検査して、worktree とタスクブランチだけを削除する。初期化したサブモジュールのある作業場所は、Git が削除を拒むので片付けない（`--force` はサブモジュールの中のものも消す）。中身を確かめて、利用者に報告する。変更が入っているかは、HEAD が保存先の祖先か、HEAD を保存先へマージしても保存先のツリーが変わらないかで確かめるので、squash・rebase で統合した後（統合先が進んだ後も）は統合先のブランチをそのまま渡す。タグを作って渡す回避はしない。生成物が残る場合は自分が作ったものだけを片付け、秘密や由来不明のファイルは削除しない。拒否の理由が「開けないディレクトリがある: <道筋>」のときは、`task cleanup` が、一覧できないか中へ入れないそのディレクトリの中身を確かめられず、データを持つとみなして拒んでいるので、消さずに作業場所を残して報告する。拒否の理由が「書き込めないディレクトリがある: <道筋>」のときは、`task cleanup` が、項目を持つのに書き込めない（中の項目を消せない）そのディレクトリを見つけて、消し始める前に拒んでいる（作業場所は何も消えていない）。そのディレクトリの権限か持ち主を直して、同じ `task cleanup` をもう一度呼ぶ（作業場所の中の、項目を持つディレクトリの読み取り専用のマウントも、この理由で拒まれる。そのときは、そのマウントの無いところから呼ぶ）。root の持ち物（コンテナが作った置き場など）は、作った道具で消すか、利用者に頼む。拒否の理由が「作業場所を消している途中で止まった（…）」のときは、Git の登録が消え、作業場所は、消す順で消せないものに当たるまで消えている（1 つも消えていないこともある。片付けの前に、未保存の変更が無いことは確かめてある）。消せない原因（変更できないファイル、書き続けるプロセスなど）を直して、`task resume --dir <元の checkout> --task <task> --holder "<ホスト> <session>"` を呼ぶ。保存先を照合し直してから残りを消して片付けを仕上げ、`completed: true` が返れば閉じている。止まった後は、残りの場所に何も置かず、残りを手で消して作業場所を作り直さない（`task resume` は、Git の登録が無ければ、その道筋に在るものを、止まった後に書かれたものも置き直したものも、確かめずに消す）。止まった後に同じ `task cleanup` を呼ぶと、残りが Git の作業ツリーでないので「git のリポジトリでない: <作業場所>」（終了コード 2）で拒まれる（状態の置き場が別の Git リポジトリの中に在り、残りの `.git` が消えているときは、「この場所は task start で作った作業場所ではない」（6））。どちらも何も消さない。これも `task resume` で仕上げる。残りを消せなければ、消せない道筋を理由に出して拒むので、その原因を直して同じ `task resume` を呼ぶ。拒否の理由が「skip-worktree か assume-unchanged の付いた追跡ファイルに、status に出ない変更がある: <道筋>」のときは、下の status の見方には出ない未 commit の変更がそのファイルにあるので、消さずに作業場所を残して報告する（フラグは、人が手元だけの変更を隠すために付けたものかもしれず、`core.ignoreStat` や sparse-checkout の設定で git が付けたものかもしれない。理由に出る道筋は 1 つだけで、ほかにもありうる）。フラグの付いたファイルは、`git -C <作業場所> -c core.fsmonitor=false ls-files -v` の先頭が `H` でない行で見られる（`S` は skip-worktree、小文字は assume-unchanged）。変更の中身は、フラグを外さずに、`git -C <作業場所> cat-file -p :<道筋>` で出した index の中身と、ファイルを比べて見る。改行の変換やフィルタを設定したリポジトリでは、この見比べと git の判定が食い違うことがある（バイトが同じでも git は変更と数え、違っていても数えないことがある）。拒否の理由が「未保存の変更・未完了の操作がある」で、何が残っているか分からないときは、`git -C <作業場所> -c core.fsmonitor=false --no-optional-locks status --porcelain --untracked-files=all --ignored=matching --ignore-submodules=dirty` で見る（`task cleanup` と同じ見方。素の `git status` は、子が書けた設定・hooks・入れ子の命令を走らせうる（`delegate`）。無視されるディレクトリは、空でも中身があっても `!! <名前>/` の 1 行で出る）。出た行のうち、Claude Code が設定を書くときの空の置き場（中が空の `.cc-writes/` だけの `.claude/` と、`.claude/` の中の空の `.cc-writes/`）は、`task cleanup` が数えないので拒否の理由でない。消さない（同じ場所の別の Claude Code のセッションも使い、消すとそのセッションの設定の書き込みが拒まれる）。何も出ないか、その置き場だけが出たなら、終わっていない操作がある（`python3 <work.py> op pending --dir <作業場所>` で見る）。統合していない commit が残る・統合先で取り消された・衝突する場合は拒否されるので、変更を失っていないと自己判断して強制削除せず、作業場所を残して報告する。記録と証拠は削除しない。`task resume`・`task cleanup` の出力の `note.ops_after_note` は、終えた後に今の状態・次の一手の欄を書き直していない操作（鍵 `key`・何をするか `what`・終了コード `exit`・時刻 `at`）で、この欄があれば、`note.body` の「今の状態」「次の一手」は並んだ操作が終わる前に書かれたものなので、完了の報告に本文の残件をそのまま写さず、並んだ操作を終わった操作として実物（PR・リモート・コメントなど）で確かめてから書く。`exit` が 0 でなければ、そのコマンドは成功していない（失敗したか、走らなかった）。null は、照合で閉じた操作など、`op run` が終了コードを記録していない操作で、結果は `note.path` と同じ置き場の `ops.jsonl` の `result`。欄は、今の状態・次の一手の欄を書き直すまで出る（token など、ほかの欄の書き足しでは消えない。記録の行（`ops.jsonl`）に `note_state` の無い操作は、記録を最後に書いた時刻で比べるので、書き足すと消える）。欄が無いことは、本文が今の状態と合っている保証ではない。
+完了したら、変更を含む別のブランチかタグを確かめ、`python3 <work.py> task cleanup --dir <作業場所> --token <token> --saved <保存先>`。squash・rebase で統合した後も、統合先のブランチをそのまま渡す（タグを作って回避しない）。生成物は自分が作ったものだけを先に片付け、秘密や由来不明のファイルは消さない。初期化したサブモジュールのある作業場所は片付けない。
 
-タスクの変更を捨てるよう頼まれたときも、worktree とブランチを手で消さない（タスクの記録だけが残り、`task list` に出続ける）。未 commit の変更は commit し、捨てる commit を別のブランチに退避して（`git branch <退避の名前> <タスクのブランチ>`）、そのブランチを保存先にして `task cleanup` する。`task cleanup` は、gitignore したファイルも含めて作業場所に何も残っていないことを求めるので、生成物は上のとおり自分が作ったものだけを先に片付ける。退避のブランチを消すかは、依頼に従う。作業場所もブランチも既に消えているタスクの記録は、`task resume --take-over` で基点から作業場所を作り直し、統合先を保存先にして `task cleanup` する（基点が統合先に入っていれば通る。入っていなければ拒否されるので、記録を照合して報告する。前の担当の期限が残っていれば `task resume` は拒否されるので、切れるのを待つ。利用者が、持ち主は止まったと言ったときは `--holder-stopped <理由>` で取る。印つきの担当と op run の実行中は取れない。`playbook-session-pickup` の手順 2）。作業場所のディレクトリだけが消えて Git の登録が残っているとき（`git worktree list --porcelain` に prunable と出る）は、`task resume` もブランチの削除も拒否される。一覧と照らしてから `git worktree prune` し、同じ手順で閉じる。このときブランチは残っているので、統合先に入っていない commit があれば、統合先を保存先にした `task cleanup` は拒否される。捨てるなら、上の退避の手順で閉じる。
+拒否されたら、強制削除せず、作業場所を残して報告するのが基本。理由ごとに:
 
-`task start`・`task list` の出力の `unclosed` は、担当のいない（解放済みか、期限が切れて 24 時間を過ぎた）か、担当の記録を読めない（`lease` が `unreadable`）タスクで、作業場所が残っているもの。作業場所は `task cleanup` と、片付けの途中で止まったタスクを仕上げる `task resume` だけが消すので、呼ばれなかったタスクは残り続ける（PR を出して終えたタスクなど）。期限が切れて間もないタスクは、持ち主が子を待っているだけかもしれないので出ない。閉じ忘れを片付けるときは、`task list` の `tasks` にだけ出るものを閉じない（捨てるよう頼まれたタスクは上の段落）。自分の仕事を片付けるときに、`task list` で取り直して（担当の記録の壊れ方によっては、`task list` は並べずに止まる。そのときは、自分のタスクを始めたときの `task start` の出力にあったものを使う。一覧のために `task start` を呼び直さない。新しいタスクができる）、1 つずつ決める。利用者に要るかどうかを聞かない。`lease` が `released` か `expired` で、`landed` が真で、`commits` が 1 以上のものは、変更が統合先に入っているので、`task resume` で担当を取り（`--take-over` は付けない。一覧を取った後に持ち主が戻って延ばし、また期限が切れて 24 時間以内なら拒否されるので、閉じない。閉じるためだけに取る。その仕事は続けない）、そのタスクの統合先（`target`）を保存先にして `task cleanup` で閉じる。拒否されたら、その作業場所のものは何も消さない（前の担当が残した生成物も消さない。無視されるファイルが作り直せるものか、手で置いたものかは、作った担当にしか分からない）。取った担当を `python3 <work.py> release --dir <その作業場所> --token <取った token>` で返して、作業場所を残す。理由が「未保存の変更・未完了の操作がある」のときは、何が残っているかは出ないので、上と同じ `git -C <その作業場所> -c core.fsmonitor=false --no-optional-locks status --porcelain --untracked-files=all --ignored=matching --ignore-submodules=dirty` で見て、返答に書く（何も出なければ、終わっていない操作がある）。`landed` が偽のもの（統合先に入っていない commit がある）、`landed` や `commits` が空のもの・`lease` が `unreadable` のもの（記録が壊れていて確かめられない）、`commits` が 0 のもの（まだ何も commit していない。止めたままの仕事かもしれない）は閉じない。ただし、`commits`・`landed` が空の行のうち、`tasks` の同じタスクの行の `cleanup` に `removal_stopped` が在るもの（片付けが作業場所を消している途中で止まり、Git の登録だけが消えたタスク）は、`task resume --dir <元の checkout> --task <task> --holder "<ホスト> <session>"`（`--take-over` は付けない）で仕上げる。`completed: true` が返れば閉じている。拒否されたら、残りを自分で消さず、理由を返答に書く（拒否の時点で消えているものは、拒否の理由で分かれる。照合で拒んだときは、何も消えていない。残りを消せずに拒んだときは、読む順に消せた項目が消えていて、理由に出るのは最初に消せなかった道筋。ブランチの削除で拒んだときは、残りは消えていて、理由は git の文。どれも、ブランチと記録は残る）。返答には、閉じたものと、閉じなかったものを理由（残っているもの）とともに、1 行ずつ書く。
+- 「開けないディレクトリがある: <道筋>」「skip-worktree か assume-unchanged の付いた追跡ファイルに、status に出ない変更がある: <道筋>」: 消さずに残して報告する。後者は `git -C <作業場所> -c core.fsmonitor=false ls-files -v` で先頭が `H` でない行を見て、`git -C <作業場所> cat-file -p :<道筋>` と比べる（フラグは外さない）。
+- 「書き込めないディレクトリがある: <道筋>」: 何も消えていない。権限か持ち主を直して同じ `task cleanup` を呼ぶ（読み取り専用のマウントなら、そのマウントの無いところから呼ぶ。root の持ち物は作った道具で消すか利用者に頼む）。
+- 「作業場所を消している途中で止まった（…）」、その後の「git のリポジトリでない: <作業場所>」「この場所は task start で作った作業場所ではない」: 原因を直して `task resume --dir <元の checkout> --task <task> --holder "<ホスト> <session>"` で仕上げる。残りに何も置かず、手で消して作り直さない。
+- 「未保存の変更・未完了の操作がある」: `git -C <作業場所> -c core.fsmonitor=false --no-optional-locks status --porcelain --untracked-files=all --ignored=matching --ignore-submodules=dirty` で見る（素の `git status` は使わない）。Claude Code の空の置き場（中が空の `.cc-writes/` だけの `.claude/` と、`.claude/` の中の空の `.cc-writes/`）は数えないので消さない。何も出なければ `python3 <work.py> op pending --dir <作業場所>` で未完了の操作を見る。
+
+`note.ops_after_note` の読み方は `playbook-deliver` の「記録を残す」と同じで、完了の報告に本文の残件をそのまま写さず、実物で確かめてから書く。
+
+変更を捨てるよう頼まれたときも、worktree とブランチを手で消さない。未 commit の変更を commit し、`git branch <退避の名前> <タスクのブランチ>` で退避して、それを保存先に `task cleanup` する。作業場所もブランチも消えたタスクの記録は、`task resume --take-over` で作り直し、統合先を保存先に `task cleanup` する（拒否されたら記録を照合して報告する）。作業場所だけが消えて登録が残る（`git worktree list --porcelain` に prunable）ときは、一覧と照らしてから `git worktree prune` し、同じ手順で閉じる（統合先に無い commit が残れば、捨てるなら退避の手順で）。
+
+`task start`・`task list` の `unclosed` は、担当のいない（解放済みか、期限が切れて 24 時間を過ぎた）か担当の記録を読めないタスクで、作業場所が残るもの。自分の仕事を片付けるときに `task list` で取り直し（止まったら、自分の `task start` の出力にあったものを使う。`task start` を呼び直さない）、利用者に聞かずに 1 つずつ決める。`tasks` にだけ出るものは閉じない。
+
+- `lease` が `released` か `expired`、`landed` が真、`commits` が 1 以上: `task resume`（`--take-over` なし）で担当を取り、`target` を保存先に `task cleanup` で閉じる。その仕事は続けない。拒否されたら何も消さず、`python3 <work.py> release --dir <その作業場所> --token <取った token>` で返して残す（「未保存の変更・未完了の操作がある」なら上の status の結果を返答に書く）。
+- `commits`・`landed` が空で、`tasks` の同じタスクの `cleanup` に `removal_stopped` がある: `task resume`（`--take-over` なし）で仕上げる。拒否されたら残りを自分で消さず、理由を返答に書く。
+- それ以外（`landed` が偽、`commits` が 0 か空、`lease` が `unreadable`）: 閉じない。
+
+返答には、閉じたものと、閉じなかったものを理由とともに 1 行ずつ書く。
