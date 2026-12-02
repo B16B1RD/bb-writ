@@ -283,6 +283,25 @@ Grok Build には、ログインの状態を見るコマンドが無い（`grok 
 
 呼び出し方の詳細は [`delegate` の手引き](skills/delegate/SKILL.md)にある。
 
+### 場所ごとに使う CLI を絞る
+
+Git の設定 `bb-writ.hosts` に CLI の名前を並べると、bb-writ は子に任せる対象のディレクトリでこの設定を読み、並べた CLI の子だけを起動する。Git の設定なので、全体・リポジトリごと・ディレクトリごとに切り替えられる。
+
+値は `claude`・`codex`・`grok` を空白かカンマで区切って並べる。設定が無い場所では、どの CLI の子も起動する。値が空か、知らない名前を含むときは、その場所ではどの CLI の子も起動しない。
+
+全体で Claude Code だけにするなら `git config --global bb-writ.hosts claude`、戻すなら `git config --global --unset bb-writ.hosts` を実行する。1 つのリポジトリだけなら、そのリポジトリの中で `--global` を付けずに実行する。
+
+ディレクトリごとに分けるときは、Git の `includeIf` を使う。次の例は、`~/work/` の下のリポジトリでだけ Claude Code にする。
+
+```sh
+git config --file ~/.gitconfig-work bb-writ.hosts claude
+git config --global includeIf.gitdir:~/work/.path ~/.gitconfig-work
+```
+
+`includeIf "gitdir:"` が効くのは Git のリポジトリの中だけで、Git の外のディレクトリでは、`includeIf` を通さずに書いた値（`--global` で書いた値など）だけが効く。効いている値と、それを書いたファイルは `git -C <リポジトリ> config --show-origin bb-writ.hosts` で分かる。
+
+許していない CLI の子は起動せず、`unavailable` の記録に理由（`bb-writ.hosts が codex を許していない` など）を書いて返す。入口は、別の CLI に審査を頼めない場所と同じく、許した CLI の子で審査と判定を進める。手元のブランチへの統合が数えるのは、許した CLI で起動した判定の子の記録で、この `unavailable` の記録は数えない（専用ログインが無くて起動できなかった記録とは扱いが違う）。
+
 ## 開発
 
 この節は、bb-writ 自体を直す人向け。

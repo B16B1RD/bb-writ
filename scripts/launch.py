@@ -1257,11 +1257,37 @@ def missing_login(host: str) -> NoLogin | None:
     return None
 
 
+HOSTS = ("claude", "codex", "grok")
+
+
+def host_refused(host: str, cwd: Path) -> str | None:
+    """対象の Git の設定 bb-writ.hosts（空白かカンマで区切ったホストの名前）が許さないホストなら、起動しない理由。command() が使う。
+    設定が無ければ、どのホストも許す。場所ごとに分けるのは利用者の Git の設定で（仕事の場所だけ includeIf "gitdir:…" で claude にするなど）、
+    includeIf "gitdir:…" は Git の作業ツリーの中でだけ効く（Git の外の対象には、全体の設定の値だけが効く）。値が読めない・知らない名前が
+    あるときも起動しない（黙って全部を許さない）。拒んだ記録に no_login は付けない（integrate の関門を開けない）。"""
+    if not shutil.which("git"):
+        return None  # Git が無ければ、その設定も無い
+    g = subprocess.run(["git", "-C", str(cwd), "config", "--get", "bb-writ.hosts"], capture_output=True, text=True,
+                       errors="surrogateescape", timeout=GIT_TIMEOUT)
+    if g.returncode == 1 and not g.stderr.strip():
+        return None
+    allowed = g.stdout.replace(",", " ").split()
+    if g.returncode or not allowed or set(allowed) - set(HOSTS):
+        return (f"Git の設定 bb-writ.hosts を読めない（値 {g.stdout.strip()!r}、終了コード {g.returncode}: {g.stderr.strip()[:200]}）。"
+                f"値は {'・'.join(HOSTS)} を空白かカンマで区切って並べる")
+    if host not in allowed:
+        return f"Git の設定 bb-writ.hosts が {host} を許していない（許すのは {' '.join(allowed)}。git config --show-origin bb-writ.hosts で設定の場所が分かる）"
+    return None
+
+
 def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]:
     cfg = config_dir()
     # 親の対話のセッションの印（--wait の既定を長くする）を子に渡さない。子は対話のセッションでなく、--seconds なしの --wait は 170 秒のまま
     # （Claude Code の子は下で CLAUDE* を外し、読み取り専用の子は read_only_env でも外れる）
     env = {k: v for k, v in os.environ.items() if k != WAIT_ATTENDED_VARIABLE}
+    refused = host_refused(a.host, a.cwd)
+    if refused:
+        return [], env, refused
     # 専用ログインを道具より先に見る（基本機能だけの利用者は、たいてい dotenvx も無い。道具の不足に隠れると no_login が付かない）
     lacking = missing_login(a.host)
     if lacking:
@@ -2471,7 +2497,7 @@ def main() -> int:
 
 
 def launch_main(ap: Parser) -> int:
-    ap.add_argument("--host", choices=("claude", "codex", "grok"))
+    ap.add_argument("--host", choices=HOSTS)
     ap.add_argument("--cwd", type=Path)
     ap.add_argument("--prompt-file", type=Path, required=True)
     ap.add_argument("--model")

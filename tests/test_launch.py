@@ -8224,6 +8224,35 @@ launch.claude_reads = claude_reads
             on_disk = json.loads((Path(rec["out"]) / "record.json").read_text(encoding="utf-8"))
             self.assertEqual((line["out"], line.get("no_login"), on_disk.get("no_login")), (rec["out"], True, True), host)
 
+    def test_a_place_whose_git_config_allows_only_some_hosts_does_not_start_the_others(self):
+        """仕事の場所だけ includeIf "gitdir:…" で bb-writ.hosts = claude にすると、そこでは Codex・Grok の子を起動せず unavailable で返し
+        （no_login は付けない。integrate の関門を開けない）、Claude Code の子は起動する。設定の無い場所では、どのホストも起動する。
+        値が読めない・知らない名前があるときは、黙って全部を許さない。"""
+        t = self.grok_target()  # Grok の read-only は /tmp に書けるので、対象は /tmp の外
+        work, own = t / "work" / "proj", t / "personal" / "proj"
+        for d in (work, own):
+            d.mkdir(parents=True)
+            (d / "a.txt").write_text("x\n")  # 偽の子の報告が引く証拠
+            subprocess.run(["git", "init", "-q", str(d)], check=True, env={**os.environ, "HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull})
+        (self.home / ".gitconfig-work").write_text("[bb-writ]\n\thosts = claude\n")
+        (self.home / ".gitconfig").write_text(f'[includeIf "gitdir:{t}/work/"]\n\tpath = {self.home}/.gitconfig-work\n')
+        launch = lambda host, cwd, extra=(): self.run_launch(host, cwd=cwd, extra=extra, env_extra={"GIT_CONFIG_GLOBAL": str(self.home / ".gitconfig")})
+        for host in ("codex", "grok"):
+            self.args_file.unlink(missing_ok=True)
+            rc, rec = launch(host, work, ["--audit"])
+            self.assertEqual((rec["status"], "no_login" in rec, self.args_file.exists()), ("unavailable", False, False), rec)
+            self.assertIn(f"bb-writ.hosts が {host} を許していない", rec["problems"][0])
+            rc, rec = launch(host, own)
+            self.assertEqual(rec["status"], "ok", (host, rec))
+        rc, rec = launch("claude", work)
+        self.assertEqual(rec["status"], "ok", rec)
+        for value in ("claude, cursor", '""'):
+            (self.home / ".gitconfig-work").write_text(f"[bb-writ]\n\thosts = {value}\n")
+            for host in ("claude", "codex"):
+                rc, rec = launch(host, work)
+                self.assertEqual(rec["status"], "unavailable", (value, host, rec))
+                self.assertIn("bb-writ.hosts を読めない", rec["problems"][0])
+
     # 専用ログインの組織の確かめ（launcher の claude_login）。偽の値は実在しない形（英字を含め、大文字にすると別の文字列になる）
     LOGIN_ORG = "1a2b3c4d-1111-4111-8111-aaaaaaaaaaaa"  # 偽の claude auth status の orgId の既定
     TOKEN_ORG = "5e6f7a8b-3333-4333-8333-bbbbbbbbbbbb"
