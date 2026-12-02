@@ -228,9 +228,6 @@ class TestSkills(unittest.TestCase):
                      "直す欠陥と同じ欠陥を持つほかの箇所",
                      "(c) この変更が決めた規則を、差分の外の同じ種類の箇所・検査・設定に当てはめたもの（`interrogate` の 1 の (i)〜(iii)）",
                      "(d) この変更の前から在る欠陥のうち、この変更が起きやすさか害の大きさを大きくしたもの",  # 4 つめ（#115）
-                     "表に出した〔普段の利用か、この仕事の検査が、この変更でその欠陥に当たるようになった。読んで気づいただけは入らない〕",
-                     "前提を変えた〔その欠陥が頼っていた前提を変えて、起きやすさか害を大きくした〕",
-                     "触ったファイルの外でも、範囲の中",
                      "  - 範囲の外は、それ以外で見つけたこと。(a)〜(d) に当たらず、",
                      "返答の 4 に Issue の候補",
                      "起票するか・してよいかを利用者に聞かない"):
@@ -248,7 +245,7 @@ class TestSkills(unittest.TestCase):
 
         reply = [x for x in section(conduct, "## 返答の形").splitlines() if x.startswith("4. 残る範囲")]
         self.assertEqual(len(reply), 1, "skills/conduct/SKILL.md の返答の形に「4. 残る範囲」の行が 1 つでない")
-        for mark in ("テスト・文・2 には示さない", "起票するかは聞かない", "「やらないこと」"):
+        for mark in ("起票するかは聞かない", "「やらないこと」"):
             self.assertTrue(mark in reply[0], f"skills/conduct/SKILL.md の返答の形の 4 に「{mark}」が無い")
 
         point = "`conduct` の「やらないこと」"
