@@ -67,7 +67,7 @@ bb-writ は、CLI ハーネス（Claude Code・Codex。Grok Build も同じ SKIL
 | push・PR は、作業の記録の目的・制約・確かめ方・指摘の扱いを書いてから出す（長いセッションで、指摘の扱いの一覧を飛ばしたまま直し始めた） | `scripts/work.py` の `note_gaps`。`TestNoteBeforePublish`・`TestInputShapes`（欄が空かだけを見る） |
 | CI の結果を見ずに完了と報告しない。Release は CI が通った commit にだけ出す。CI の上限は最も遅い OS の実測の 3 倍以上にする | `scripts/work.py` の `ci_not_passed`。`test_a_release_waits_for_the_ci_of_the_commit_to_pass`・`test_ci_jobs_have_room_for_the_slow_macos_runners` |
 | バージョンはマニフェストの間で揃え、`CHANGELOG.md` の先頭は今のバージョン。スキルは SKILL.md の本文だけで届き、名前はフォルダと同じ | `tests/test_distribution.py` |
-| 道筋を扱う変更は、一時の置き場が symlink の下でもテストが通るようにする（macOS の一時ディレクトリは `/private/var` への symlink の下） | CI の `unit-symlink-tmp`。`test_ci_also_runs_the_tests_with_the_temporary_place_under_a_symlink` |
+| 道筋を扱う変更は、一時の置き場が symlink の下でもテストが通るようにする（macOS の一時ディレクトリは `/private/var` への symlink の下） | CI の `unit` の `tmp: symlink` の job。`test_ci_also_runs_the_tests_with_the_temporary_place_under_a_symlink` |
 | テストが PATH に置く偽のコマンドから本物を呼ぶときは、PATH を変える前に引いた絶対パスで呼ぶ（偽の git が自分を呼び続け、プロセスの上限を埋めた） | `tests/process_limit.py`。`test_tests_run_under_a_process_limit` |
 | 状態の置き場に置いたものの要否を、利用者に聞かない。置くものには、消す者と時を決める | `scripts/launch.py` の `sweep_leftovers`・`hold_place`、`scripts/work.py` の `unclosed_tasks`。`test_the_launcher_removes_its_leftovers_after_the_retention`・`test_a_place_in_use_is_kept_whatever_the_records_say`・`tests/test_sweep_model.py`（関数を変えたら、モデルが本文を写しているかを読み直す） |
 | 担当の期限が切れても、誰も取り直していなければ、持ち主の操作を拒否しない | `scripts/work.py` の `held_lease`。`test_an_expired_lease_nobody_took_stays_with_its_holder`・`test_an_expired_lease_nobody_took_still_integrates_and_cleans_up` |

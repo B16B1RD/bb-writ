@@ -11,10 +11,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
-        python: ["3.9", "3.11"]
+        include:
+          - {os: ubuntu-24.04, python: "3.9"}
+          # 一時の置き場を symlink の下に置いて全テストを回す（macOS の一時ディレクトリ /var/folders は /private/var への symlink の下にある）。
+          # 解く前の道筋と解いた道筋を比べるテストの誤りが、macOS の CI で何度か落ち（0.24.0 など）、0.28.0 の前にも手元で同じ形を作って見つかった。Linux で同じ形を作れば先に落ちる
+          - {os: ubuntu-24.04, python: "3.11", tmp: symlink}
+          # macOS は 3 コアで Linux の倍近くかかり、CI 全体の待ち時間を決める。下限の 3.9 だけを、テストを 2 つに分けて回す
+          - {os: macos-15, python: "3.9", args: "--shard 1/2"}
+          - {os: macos-15, python: "3.9", args: "--shard 2/2"}
     runs-on: ${{ matrix.os }}
-    # 上限は最も遅い macOS の成功した実行の最長の 3 倍以上。2026-11 の macOS は 8〜12.9 分（0.22.0 で 11.4 分。0.24.0 でテストが増えて 12.6〜12.9 分。テスト 2 本が落ちた回は 14.1 分）で、10 分の上限では全部通るテストが揺れだけで打ち切られた（cancelled）
+    # 上限は最も遅い macOS の成功した実行の最長の 3 倍以上。2026-11 の macOS は分ける前の 1 job で 8〜12.9 分（0.22.0 で 11.4 分。0.24.0 でテストが増えて 12.6〜12.9 分。テスト 2 本が落ちた回は 14.1 分）で、10 分の上限では全部通るテストが揺れだけで打ち切られた（cancelled）
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -24,22 +30,10 @@ jobs:
       - name: テストだけの依存
         run: python3 -m pip install -r tests/requirements.txt
       - name: 単体テスト
-        run: python3 -B tests/run.py
-  # 一時の置き場を symlink の下に置いて全テストを回す（macOS の一時ディレクトリ /var/folders は /private/var への symlink の下にある）。
-  # 解く前の道筋と解いた道筋を比べるテストの誤りが、macOS の CI で何度か落ち（0.24.0 など）、0.28.0 の前にも手元で同じ形を作って見つかった。
-  # Linux で同じ形を作れば先に落ちる。全テストをもう 1 回回すので、上の job の時間を延ばさないよう別の job にする
-  unit-symlink-tmp:
-    runs-on: ubuntu-24.04
-    # 上の job と同じ決め（最も遅い OS の成功した実行の最長の 3 倍以上）
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: テストだけの依存
-        run: python3 -m pip install -r tests/requirements.txt
+        if: matrix.tmp != 'symlink'
+        run: python3 -B tests/run.py ${{ matrix.args }}
       - name: 単体テスト（一時の置き場が symlink の下）
+        if: matrix.tmp == 'symlink'
         run: |
           mkdir -p "$RUNNER_TEMP/real-tmp"
           ln -s "$RUNNER_TEMP/real-tmp" "$RUNNER_TEMP/link-tmp"
