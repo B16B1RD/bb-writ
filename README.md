@@ -36,6 +36,10 @@ codex plugin marketplace add B16B1RD/bb-writ
 codex plugin add bb-writ@bb-writ
 ```
 
+入れた後に Codex を起動すると、「Hooks need review」の画面が出て、bb-writ の hook 2 つの信頼を求められる。「Review hooks」で開くと、どちらも Source が `Plugin - bb-writ@bb-writ` で、Command が `scripts/push_guard.py`（守りの hook）と `scripts/conductor_hint.py`（案内の hook）を動かす。
+
+Codex は信頼した hook を動かす。ただし 2 つとも入口を呼んだかを Claude Code の会話記録の形で見るので、Codex のセッションでは何も止めず、案内も足さない（下の「仕組みと含まれるスキル」）。そのため「Trust all and continue」と「Continue without trusting」のどちらを選んでも、bb-writ の動きは変わらない。
+
 ### Grok Build
 
 ```sh
