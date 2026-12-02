@@ -73,7 +73,7 @@ commit を書いたときは、launcher の委任の記録（delegations.jsonl�
 無ければ拒否する（6）。通ったら、その子の記録の場所を reviews に残す。審査の中身（子が十分に攻めたか）と none: の理由の真偽は確かめない。
 短い往復で審査を忘れたまま、または書き手が自分の確かめを審査の代わりにして出すのを止める。
 push・pr は、--reviewed（none: を含む）に関わらず、作業場所の HEAD を対象に launcher に --audit を付けて起動し ok で返った
-読み取り専用の監査役（返す前の判定）の記録が無ければ拒否する（6。integrate も、統合する commit で同じ記録を求める）。監査役の記録は審査の記録にも周の数にも数えない。
+読み取り専用の監査役（返す前の判定）の記録が無ければ拒否する（6。integrate も、統合する commit で同じ記録を求める）。監査役の記録は審査の記録に数えない。
 監査役の記録は、判定の deliver が行と record.json の両方で yes（届けてよい）のものだけを数える。何を挙げたかは見ない。
 push・pr は、そのうち、監査役が判定した危険度 risk（低・中・高）が行と record.json の両方で同じ記録の段のうち最も高い段（判定が割れたら
 上の段）より --risk の段が低ければ（低 < 中 < 高）拒否する（6。risk を持つ記録が 1 件も無い更新前の launcher の記録も。integrate は risk を見ない）。
@@ -82,17 +82,15 @@ push・pr は、そのうち、監査役が判定した危険度 risk（低・�
 させるのは監査役の約束の文だけ）。前の HEAD の監査の判定は、新しい HEAD に引き継がない（見るのは HEAD を対象にした記録だけで、中身が同じ
 commit に作り直されても。tree_twin が引き継ぐのは審査の位置だけ）。
 push・pr に --not-run <理由>（子が sandbox のせいで対象のテスト・検査を実行できなかった理由）を付けると、その commit を対象に
-not-run で返り、子が実行の欄に実行できなかった（execution が no）と書いた記録も、審査役・--interrogate の審査役・監査役と審査の周に数える
+not-run で返り、子が実行の欄に実行できなかった（execution が no）と書いた記録も、審査役・--interrogate の審査役・監査役に数える
 （ブラウザのテストなど、子を何回立てても ok の記録ができず、作業者が関門の外で出したため）。実行の欄の無い報告（launcher が読んだだけとして
 not-run にしたもの）は数えない。理由が空か、push・pr 以外に付けたら拒否する（2）。宣言は ops.jsonl の not_run に残す。宣言の真偽
 （教えれば動いた場面か）と、親が HEAD でテストを実行したかは見ず、監査役が判定する。宣言なしで記録が無いと拒否するとき、not-run の記録があれば
 理由の文で宣言のしかたを示す。スキルの要求を読んでいて弱いもので代える・黙って省く（読者役を
 別の目的の読み手で代える、意味の判断を役割の違う agent に見せる）まま、none: で出したため。
 push・pr は、作業の記録（note.md）の目的・制約・確かめ方・指摘の扱いの欄が空か無ければ拒否する（2）。
-審査が 3 周に達していたら（task start の作業場所を --cwd にして launcher で読み取り専用の子（審査役・確かめ役など）を立てて ok で返った（--not-run の宣言では、not-run で execution が no のものも）、互いに異なる commit が 3 つ）、仕組みの要否の欄も。
 欄が空かどうかだけを見て、中身の真偽・書いた順・どの周の審査の指摘かは見ない。claim・renew は空の欄を note.empty で知らせる（拒否しない）。
-言い直し・記録・指摘の扱いの一覧を飛ばしたまま、長いセッションで作業が進んだため。仕組みの要否は、審査の周ごとに仕組みへ直しを足し、
-仕組みが目的に要るかを誰も問わないまま周が止まらなかったため（原則の文を足すだけでは、長い作業の中で判断が変わらなかった）。
+言い直し・記録・指摘の扱いの一覧を飛ばしたまま、長いセッションで作業が進んだため。
 検証の後に成果物が変わったら、証拠を取り直してから出す。merge は、GitHub 側でも gh pr merge --match-head-commit <同じ commit> で止める。
 
 外部に出る操作（鍵の種類が push・pr・comment・merge・release・issue）の op begin には --from が要り、check を通す。
@@ -249,7 +247,7 @@ def reviews_of(commit: str, cwd=None, not_run: bool = False, no_login: bool = Fa
     そのうち --interrogate を付けて立てた審査役の out と、--audit を付けて立てた監査役（返す前の判定）の out と、読めないものの説明（無ければ空）と、
     数えた監査役の out ごとの危険度の判定 risk（行と record.json の両方で同じ 低・中・高 のときだけその値。ほかは None）。
     行と、out の record.json の両方で head・status・write が合い、status・execution が行と record.json で同じものだけを数え、interrogate・audit も両方で真のものだけをその役に数える。
-    監査役は審査の記録（最初の値）に数えない（push ごとに立てるので、審査の代わりにも周の数にもしない）。監査役の記録は、
+    監査役は審査の記録（最初の値）に数えない（push ごとに立てるので、審査の代わりにしない）。監査役の記録は、
     判定の deliver が行と record.json の両方で yes のものだけを数える（本文で差し戻した監査を、status の ok で通さない）。
     同じ commit に yes の記録が 1 件でもあれば、その後の no の記録では止めない（守らない）。risk は、push・pr の関門が --risk と比べる
     （op_step。数えた記録の最も高い段と比べる。integrate は見ない）。段の判定の正しさ（監査役が変更の中身を interrogate の 5 に照らしたか）は見ない。
@@ -366,36 +364,6 @@ def tree_twin(commit: str, head: str, d: Path):
     return next((c for c, t in (line.split() for line in out.splitlines() if " " in line) if t == tree), None)
 
 
-def review_rounds(d: Path, not_run: bool = False) -> int:
-    """審査の周の数。委任の記録のうち、この作業場所（その下の階層を含む）を --cwd にして ok で返った読み取り専用の子の head（launcher が書く完全な ID）の、
-    互いに異なるものの数（タスクの基点そのものの審査は除く）。審査役も条件 (5) の確かめ役も数え、監査役（--audit）は数えない。amend・rebase で前の周の commit が
-    履歴から外れても数える。別の場所（ほかのタスク、写し）を --cwd にした審査は数えない。
-    task start で作った作業場所（親のタスクの一覧に dir があるもの）でなければ数えない。記録は行だけを見る（手で書いた行も数える）。
-    作業場所の task.json は書く子が書き換えうるので読まない。手で書いた行の cwd が解けない（NUL・symlink のループ）ときは、
-    traceback で止まる（launcher は resolve した cwd を書く。手で書いた記録は確かめない）。
-    not_run が真なら（--not-run の宣言）、not-run で execution が no の子も周に数える（数えないと、審査がすべて not-run になる
-    リポジトリで、3 周の関門が働かない）。"""
-    top, base = task_place(d)
-    if base is None:
-        return 0
-    try:
-        rows = read_regular(state_dir() / "delegations.jsonl").split(b"\n")
-    except OSError:
-        return 0
-    heads = set()
-    for line in rows:
-        try:
-            e = json.loads(line.decode("utf-8")) if line.strip() else None
-        except (ValueError, RecursionError):
-            continue
-        if (isinstance(e, dict) and isinstance(e.get("head"), str) and re.fullmatch(r"[0-9a-f]{40,64}", e["head"])
-                and (e.get("status") == "ok" or (not_run and e.get("status") == "not-run" and e.get("execution") == "no"))
-                and e.get("write") is False and e.get("audit") is not True and isinstance(e.get("cwd"), str)
-                and e["head"] != base and (Path(e["cwd"]).resolve() == top or top in Path(e["cwd"]).resolve().parents)):
-            heads.add(e["head"])
-    return len(heads)
-
-
 def pending(r: Path) -> list:
     held = run_holder(r)
     return [{**e, **({"running": True} if e["key"] == held else {}),
@@ -409,8 +377,6 @@ NOTE = """# 作業の記録
 - 制約:
 - できたと分かる確かめ方（述語）:
 - 指摘の扱い（審査の指摘ごとに、対応する・記録のみ・退ける と理由を、直す前に）:
-- 仕組みの要否（審査が 3 周に達したら、直しを書く前に、目的の値で仕組みあり・なし・別の形を比べて）:
-- 直しの見直し（指摘を直した後、次の審査の前に、指摘ごとに同じ性質の箇所・直しが前提を変えた箇所・変えた節の全体の矛盾を探した方法と結果を）:
 - 決めたことと根拠:
 - 済んだことと証拠:
 - 今の状態（ブランチ・commit・PR）:
@@ -420,9 +386,6 @@ NOTE = """# 作業の記録
 FIELDS = re.findall(r"^- (.+?):$", NOTE, re.M)
 REQUIRED = FIELDS[:3]
 TRIAGE = FIELDS[3]
-PREMISE = FIELDS[4]
-PREMISE_ROUNDS = 3  # skills/interrogate の 5 が前提を疑う「3 周目」と同じ数
-REVISIT = FIELDS[5]
 
 
 def field_line(name: str):
@@ -440,13 +403,13 @@ FIELD_LINES = [field_line(f) for f in FIELDS]
 HEADING = re.compile(r"#+(\s|$)")
 
 
-def note_gaps(body: str, publish: bool, rounds: int = 0) -> list:
+def note_gaps(body: str, publish: bool) -> list:
     """記録の必須の欄のうち、空か無いものの名前。欄の中身は、名前の行の ":" の後から、次の雛形の欄か見出しの行の前まで
     （表や字下げした行も中身に数える）。中身の真偽・書いた順・どの審査の指摘かは見ない（忘れて飛ばすのを止める）。記号だけの行
     （区切り線「---」、空の「-」、HTML のコメント）も中身に数えるので、それだけの欄は空と見なさない（手元の記録の欄の中身に 0 行）。
-    同じ欄が 2 回あれば最初だけを見る。push・pr の前（publish）は指摘の扱いの欄も、審査の周が PREMISE_ROUNDS に達した commit では仕組みの要否の欄も。"""
+    同じ欄が 2 回あれば最初だけを見る。push・pr の前（publish）は指摘の扱いの欄も。"""
     lines, gaps = body.splitlines(), []
-    for name in REQUIRED + ([TRIAGE] if publish else []) + ([PREMISE] if publish and rounds >= PREMISE_ROUNDS else []):
+    for name in REQUIRED + ([TRIAGE] if publish else []):
         found = field_texts(lines, name)
         if not found or not found[0].strip():
             gaps.append(name)
@@ -1498,11 +1461,10 @@ def op_step(a, r: Path, live, now: float, action: str):
                         "中・高なら、interrogate の 5 の深さで --interrogate の審査役を通す"}, 6)
         audit = audits
         f = r / "note.md"
-        gaps = note_gaps(note_body(f), True, review_rounds(Path(a.dir), bool(not_run)) if reviews else 0)
+        gaps = note_gaps(note_body(f), True)
         if gaps:
             return ({"ok": False, "note": {"path": str(f), "empty": gaps}, "reason": f"作業の記録 {f} の欄が空か無い: {'、'.join(gaps)}。目的・制約・確かめ方は担当を取った直後に、"
-                        "審査役・監査役の指摘の扱いは直す前に、審査が 3 周に達したら仕組みの要否も、その欄へ書く（`playbook-deliver` の「記録を残す」と入口の条件 (6)、"
-                        "`principle-attack-the-premise`。"
+                        "審査役・監査役の指摘の扱いは直す前に、その欄へ書く（`playbook-deliver` の「記録を残す」と入口の条件 (6)。"
                         "欄の名前の行が無ければ、雛形の行を足す）"}, 2)
     if action == "begin" and known:
         return ({"ok": False, "reason": "同じ鍵の操作が既にある。外部の状態を照合してから進める（やり直さない）", "op": known}, 4)
@@ -1944,7 +1906,7 @@ def main() -> int:
     o.add_argument("--reviewed", help="届ける前の審査を通した commit か none:<理由>（push・pr で必須。commit は作業場所の HEAD と一致させるか、HEAD の祖先にして --delta を付け、その commit を対象に launcher で ok で返った読み取り専用の子（審査役・確かめ役など。監査役は除く）の記録が要る。--risk が中・高なら --interrogate を付けた審査役の記録。どちらでも、HEAD を対象に --audit を付けて立て、届けてよい（deliver: yes）と判定した監査役の記録も要る）")
     o.add_argument("--delta", help="審査を通した commit（--reviewed）から HEAD までの差分の危険度と理由 低:<理由>（push・pr で、--reviewed の commit が HEAD の祖先のときだけ。エージェントの動きを決める文の、動きを変える直しは低に数えない。中・高なら HEAD で審査を通す）")
     o.add_argument("--not-run", dest="not_run", help="子が sandbox のせいで対象のテスト・検査を実行できなかった理由（push・pr だけ。付けると、"
-                   "その commit を対象に not-run で返り、実行の欄に実行できなかった（no）と書いた子の記録も、審査役・--interrogate の審査役・監査役と審査の周に数える。"
+                   "その commit を対象に not-run で返り、実行の欄に実行できなかった（no）と書いた子の記録も、審査役・--interrogate の審査役・監査役に数える。"
                    "実行の欄の無い報告は数えない。親が HEAD で実行したテストの証拠を作業の記録に書き、監査役に判定させる）")
     o.add_argument("--risk", help="変更の危険度と理由 低|中|高:<理由>（push・pr で必須。中・高は --reviewed none: と一緒に使えない。HEAD の監査役が判定した段（記録の risk。割れたら最も高い段）より低ければ拒否）")
     c = sub.add_parser("check")

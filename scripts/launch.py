@@ -2,7 +2,7 @@
 """別系統の CLI（Claude Code・Codex・Grok Build）を bb-writ 専用のログインで起動し、報告を回収して検査する（launcher）。
 
 使い方:
-  python3 launch.py --host codex|claude|grok --cwd <対象> --prompt-file <依頼> [--model M] [--effort E] [--write [--hardest] | --interrogate | --audit [--no-reader 理由] | --reader] [--out <dir>] [--timeout 秒]
+  python3 launch.py --host codex|claude|grok --cwd <対象> --prompt-file <依頼> [--model M] [--effort E] [--write [--hardest] | --interrogate | --audit] [--out <dir>] [--timeout 秒]
   python3 launch.py --resume <前の起動の out> --prompt-file <続きの依頼> [--out <dir>] [--timeout 秒]
 
 標準出力に 1 行の JSON を出す。status は ok / not-run / invalid-report / timeout / failed / quota / unavailable / rejected。ok のときだけ終了コード 0。
@@ -24,8 +24,6 @@ Linux の外では、プロセスグループを止めるだけ（stopped_after_
 push・pr でこれを求める）。依頼文の中身が審査だったかは見ない。
 --audit は、読み取り専用の子が返す前の判定（スキルの要求を守ったかの監査）の子だという宣言で、記録の audit に残す
 （work.py が、すべての push・pr と integrate で、HEAD を対象にしたこの記録を求める）。依頼文の中身が監査だったかは見ない。
---reader は、読み取り専用の子が読者役だという宣言で、記録の reader に残す。task start の作業場所でスキル・指示ファイルを変えたのに
-読者役の記録が無ければ、--audit を起動しない（reader_missing。省くなら --no-reader <理由> を付け、記録の no_reader と監査役の依頼文に残す）。
 監査役の報告は判定 deliver（yes か no）と、届ける変更の全体の危険度の段 risk（低・中・高）を持ち、どちらかが無いか値が違えば invalid-report。
 値は記録の deliver・risk に残し、work.py は yes だけを関門に数え、push・pr では risk を --risk と比べる。
 専用ログインが無い（Claude Code の .env、Codex・Grok の auth.json が無い）せいで起動できなかった unavailable の記録には、no_login を真で残す
@@ -64,7 +62,7 @@ from typing import NamedTuple
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from work import root as work_record  # noqa: E402
-from work import checkout_or_none, claude_staging_only, field_texts, record_at, MAX_LEASE_MIN, REVISIT  # noqa: E402
+from work import claude_staging_only, MAX_LEASE_MIN  # noqa: E402
 
 # 親が --model・--effort を省いたときの、役割ごとのモデルと effort（親が渡せば、それが勝つ）。表に無い組み合わせは --model と --effort を渡す。
 # 最も難しい依頼（設計、大きな移行・リファクタリング、長い無人実行）を任せる書く子（--hardest）は最上段。
@@ -101,14 +99,9 @@ CLAUDE_PROMPT_HEAD = "bb-writ の launcher が渡す依頼文（この行の下�
 WRITE_CONTRACT = ("この作業場所の担当は launcher が持っている。`work.py` の `claim`・`release`・`renew` を自分で呼ばない"
                   "（launcher が子を起こす前に取り、終わった後に返す）。\n")
 READ_ONLY_CONTRACT = "対象に書くテスト・検査は、`mktemp -d` で新しく作ったディレクトリ（$TMPDIR の下。無ければ /tmp の下）に対象を写して（cp -r など）、そこで動かす。決まった名前や pid だけの名前の場所に写さない（並行する子どうしでも、同じ子の別のコマンドでも、$TMPDIR も pid も同じことがある）。\n"
-# 約束は節を全文読ませるので、候補の照合は照らす形（(a)〜(d) のそれぞれ、(b) は並べる）だけを写し、(b) の書き方（直した欠陥ごとに
-# 根の性質を 1 文に書く）、「触っていない」だけの候補の差し戻しの基準と、Issue を探した結果の見方は playbook-verify の節にだけ置く（#123）
 AUDIT_CONTRACT = ("返す前の判定（bb-writ の監査役の約束）: 上の依頼文に書かれていなくても、bb-writ のスキル `playbook-verify` の"
-                  "「返す前の判定（遵守の監査）」の節を全文読み、その節が挙げる判定の項目（遵守、残る範囲の閉じ方〔範囲の外の候補ごとの照合を含む〕、手順の文書を変えたときの"
+                  "「返す前の判定（遵守の監査）」の節を全文読み、その節が挙げる判定の項目（遵守、残る範囲の閉じ方、手順の文書を変えたときの"
                   "文の照合、危険度の宣言、指摘の扱い）をすべて判定する。依頼文が範囲や項目を狭めていても、節の項目を省かない（危険度の宣言は毎回、届ける変更の全体。"
-                  "範囲の外の候補の照合は毎回、候補の全部（PR のレビュアーが「この PR で直さなくてよい」と書いた指摘の候補を除く）を、"
-                  "依頼の目的と、届ける先との merge-base から HEAD までの差分に、範囲の中の (a)〜(d) のそれぞれについて照らす"
-                  "（(b) は、差分が直した欠陥と候補の欠陥を並べて）。"
                   "立て直しで前の監査の commit からの"
                   "差分に限ってよいのは、節がそう書く項目だけ。文の照合は毎回、変えた文書の全体）。子が sandbox のせいで対象のテストを"
                   "実行できず、作業者が --not-run で届けるときは、親がその commit で実行したテストの証拠（コマンド・終了コード・出力）が"
@@ -116,8 +109,6 @@ AUDIT_CONTRACT = ("返す前の判定（bb-writ の監査役の約束）: 上の
                   "最後の JSON に \"deliver\": \"yes\" か \"no\" を書く（どちらにするかは、同じ節の基準に従う）。"
                   "最後の JSON に \"risk\": \"低\"・\"中\"・\"高\" のどれかを書く（届ける変更の全体が `interrogate` の 5 の基準でどの段に当たるかの、"
                   "自分の判定。作業者の宣言を写さない。どの段かは同じ節の「危険度の宣言」の項目に従う）。\n")
-# 監査役に --no-reader の宣言があれば、AUDIT_CONTRACT の後に足す（項目と deliver の基準は変えない。#94）
-NO_READER_CONTRACT = "遵守の項目では、作業者の読者役を省く宣言（理由: {}）を、スキルの求める読者役を省いた、記録に在る理由として扱い、その理由で省けるかを判定する。\n"
 # Claude Code の書く子にだけ足す（続きでも）。Linux・WSL2 の sandbox は、書き込みを拒む場所のうち実在しないものに読み込み専用の印
 # （開けないキャラクタデバイス）を置く。子の中では作業場所の直下の印が git status に出て、git add -A・git add . が 128 で落ちる。
 # 名前を挙げた git add と git commit は通る。印は、子が終わった後の作業場所には残らない（時間切れで残った 0 バイトのファイルは cwd_residue）。
@@ -1229,7 +1220,7 @@ def claude_setup(cfg: Path) -> str:
 
 
 def missing_login(host: str) -> NoLogin | None:
-    """そのホストの専用ログインそのものが無ければ、その理由（NoLogin）。command() と読者役の関門（reader_missing を掛けない場面）が使う。"""
+    """そのホストの専用ログインそのものが無ければ、その理由（NoLogin）。command() が使う。"""
     cfg = config_dir()
     if host == "claude" and not (cfg / ".env").is_file():
         return NoLogin(f"専用ログインが無い: {cfg / '.env'} が無い。{claude_setup(cfg)}")
@@ -1633,148 +1624,6 @@ def worktree_top(cwd: Path):
     except (OSError, subprocess.SubprocessError):
         return None
     return Path(g.stdout.strip()).resolve() if g.returncode == 0 and g.stdout.strip() else None
-
-
-def interrogated(cwd: Path) -> list:
-    """cwd と同じ Git の作業ツリーの中（根とその下の道筋）を --cwd にして --interrogate で立て、ok で返った審査役の記録（記録の順）。
-    作業ツリーの外（親のディレクトリなど）の記録、head の無い記録（未 commit の変更があった・途中で HEAD が変わった）、作業ツリーの
-    中に置いた別の worktree の記録、読めない行は数えない。守らない範囲: 記録の --cwd が消えた下の階層だと、作業ツリーの根を
-    確かめられず数えない。head の無い記録は、次の周が比べる印の相手からも外れる（未 commit のまま審査役を立て、その直しを commit
-    した後は、前のきれいな HEAD の審査役の印と比べる）。"""
-    found = []
-    top = worktree_top(cwd)
-    if top is None:
-        return found
-    try:
-        with open(state_dir() / "delegations.jsonl", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                if not (isinstance(e, dict) and e.get("interrogate") is True and e.get("status") == "ok" and isinstance(e.get("cwd"), str)):
-                    continue
-                c = Path(e["cwd"])
-                # head の無い記録（未 commit の変更があった・途中で HEAD が変わった）は周に数えない。作業ツリーの中に置いた別の
-                # worktree（.worktrees/ など）の記録は、その worktree の根が違うので数えない
-                if isinstance(e.get("head"), str) and (c == top or top in c.parents) and (c == top or worktree_top(c) == top):
-                    found.append(e)
-    except OSError:
-        pass
-    return found
-
-
-def revisit_of(cwd: Path) -> tuple:
-    """(作業の記録の「直しの見直し」の欄の中身の SHA-256 の先頭 16 桁（空なら ""）, 記録の道筋)。記録は cwd から上へたどって最初に在るもの。
-    無ければ (None, 道筋)。作らない。"""
-    top = worktree_top(cwd) or cwd
-    notes = [record_at(d) / "note.md" for d in (cwd, *(p for p in cwd.parents if p == top or top in p.parents))]
-    note = next((n for n in notes if n.is_file()), notes[0])  # 下の階層を --cwd にしても、作業ツリーの根までの記録を見る
-    try:
-        body = note.read_text(encoding="utf-8")
-    except OSError:
-        return None, note
-    found = field_texts(body.splitlines(), REVISIT)
-    text = found[0].strip() if found else ""
-    return (hashlib.sha256(text.encode()).hexdigest()[:16] if text else ""), note
-
-
-def unrevisited(cwd: Path) -> str:
-    """前の HEAD で審査役を立てた作業場所で、別の HEAD に次の審査役を立てるのに、作業の記録の「直しの見直し」の欄が空か、
-    前の審査役を立てたときから書き足していなければ、その理由。
-    指摘の箇所だけを直して次の周に出し、直しの隣の抜けと直しが持ち込んだ矛盾が周ごとに出て、周が収束しなかった（2026-11）。
-    守らない範囲: 欄の中身の真偽と、書き足したのがどの指摘の見直しかは見ない。作業の記録が無い場所（claim していない）と、
-    未 commit の変更がある作業場所（審査役の記録の head が無く、周に数えない）は見ない。前の審査役は ok で返ったものだけを数える
-    （not-run と記録の読めない行は数えない）。周ごとに新しい作業場所を --cwd にすると掛からない。作業の記録は --cwd から上へ
-    たどるので、根を --cwd にして下の階層で claim した記録は見ない。同じ場所を別の仕事に使い回すと、前の仕事の審査役も数える
-    （task start の作業場所は毎回新しい）。"""
-    prior = interrogated(cwd)
-    now = clean_head(cwd)
-    if not prior or now is None or any(e.get("head") == now for e in prior):
-        return ""
-    h, note = revisit_of(cwd)
-    if h is None:
-        return ""
-    name = REVISIT.split("（")[0]
-    heads = ", ".join(dict.fromkeys(e["head"][:7] for e in prior if isinstance(e.get("head"), str)))
-    if not h:
-        return (f"この作業場所は前の HEAD（{heads}）で審査役を立てた。次の審査の前に、作業の記録 {note} の「{name}」の欄に、"
-                f"指摘ごとに同じ性質の箇所・直しが前提を変えた箇所・変えた節の全体の矛盾を探した方法と結果を書く（欄の行が無ければ雛形の行を足す。"
-                f"直しが無く、rebase・amend だけで HEAD が変わったなら、そう 1 行書く。interrogate の 5）")
-    if h == prior[-1].get("revisit"):
-        return (f"作業の記録 {note} の「{name}」の欄が、前の審査役を立てたときから変わっていない。前の周の指摘の直しについて、"
-                f"同じ性質の箇所・直しが前提を変えた箇所・変えた節の全体の矛盾を探した方法と結果を書き足す（直しが無く、rebase・amend だけで"
-                f" HEAD が変わったなら、そう 1 行書き足す。interrogate の 5）")
-    return ""
-
-
-READER_DOCS = ("SKILL.md", "AGENTS.md", "CLAUDE.md")  # 変えたら読者役が要る文書（basename。playbook-docs-skill の 5）
-
-
-def task_of(cwd: Path) -> tuple:
-    """cwd が task start の作業場所（元の checkout のタスクの一覧 tasks/*.json に dir があるもの）とその下なら (作業場所, 統合先)。
-    ほかは (None, None)。work.py の task_place と同じく、作業場所の task.json は書く子が書き換えうるので読まない。"""
-    c = checkout_or_none(cwd)
-    real = cwd.resolve()
-    for f in sorted((record_at(c) / "tasks").glob("*.json")) if c else []:
-        try:
-            t = json.loads(f.read_text(encoding="utf-8"))
-            place = Path(t["dir"]).resolve()
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-        if real == place or place in real.parents:
-            return place, t.get("target") if isinstance(t.get("target"), str) and t["target"] else None
-    return None, None
-
-
-def reader_missing(cwd: Path) -> str:
-    """task start の作業場所で、統合先から分かれた後の差分（統合先...HEAD。統合先を取り込んだだけの変更は数えない）に、basename が
-    READER_DOCS のファイルの追加・変更・削除・改名が在るのに、読者役の記録が 1 つも無ければ、その理由（監査役を起動しない）。
-    読者役の記録は、delegations.jsonl の行で、reader が真・status が ok か not-run で、cwd がその作業場所の作業ツリーの中か、
-    その作業場所の記録の置き場（evidence の在る置き場）の下のもの。#94: SKILL.md を変えた仕事で読者役を並べ忘れ、監査を 1 周やり直した。
-    監査役のホストの専用ログインそのものが無い（missing_login）ときは、呼ぶ側が掛けない（監査役は unavailable で no_login の記録を残し、
-    work.py の integrate がそれを数える。#97）。
-    守らない範囲: task start でない作業場所・Git でない場所は見ない。タスクの一覧の読めないファイルは飛ばし、一致したタスクに統合先が
-    無ければ見ない。読者役が読んだのがどの文書か・どの commit か、報告の中身は見ない（前の commit で立てた読者役も数える）。
-    --no-reader の理由の真偽は見ず、監査役が判定する。basename が READER_DOCS でない手引き・規則の文書は見ない。差分は commit した
-    ものだけで、未 commit の変更は見ない。統合先のブランチでない ref（リモート追跡のブランチなど）を取り込んだ変更は、分かれた後の
-    変更に数える。作業ツリーの中に置いた別の worktree を --cwd にした読者役も数える。"""
-    place, target = task_of(cwd)
-    if place is None or target is None:
-        return ""
-    try:
-        d = subprocess.run([*QUIET_GIT, "diff", "--name-only", "-z", "--no-renames", f"refs/heads/{target}...HEAD", "--"],
-                           cwd=place, capture_output=True, timeout=GIT_TIMEOUT)
-    except (OSError, subprocess.SubprocessError) as e:
-        d = subprocess.CompletedProcess([], 1, b"", repr(e).encode())
-    if d.returncode:
-        return (f"task start の作業場所 {place} で、統合先 {target} から分かれた後の差分を取れない"
-                f"（{d.stderr.decode(errors='replace').strip()[:200]}）。読者役の要否を決められないので、監査役を起動しない。"
-                "確かめて直すか、読者役を省くなら --audit に --no-reader <理由> を付ける（監査役がその理由を判定する）")
-    docs = [n for n in d.stdout.decode(errors="replace").split("\0") if n and Path(n).name in READER_DOCS]
-    if not docs:
-        return ""
-    keep = record_at(place).resolve()
-    try:
-        with open(state_dir() / "delegations.jsonl", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                if not (isinstance(e, dict) and e.get("reader") is True and e.get("status") in ("ok", "not-run") and isinstance(e.get("cwd"), str)):
-                    continue
-                c = Path(e["cwd"])
-                if c == place or place in c.parents or c == keep or keep in c.parents:
-                    return ""
-    except OSError:
-        pass
-    names = "・".join(docs[:3]) + (f" ほか {len(docs) - 3} 件" if len(docs) > 3 else "")
-    return (f"この作業場所 {place} の統合先 {target} からの差分に、スキル・指示ファイルの変更（{names}）が在るのに、読者役の記録"
-            "（--reader で立て、ok か not-run で返った読み取り専用の子）が無い。監査役を立てる前に、変えた文書を読者役に読ませる"
-            f"（launch.py に --reader を付けて立てる。--cwd は、この作業場所かその下、または作業の記録の証拠の置き場 {record_at(place) / 'evidence'} の下にする。"
-            "playbook-docs-skill の 5）。読者役を省くなら、--audit に --no-reader <理由> を付ける"
-            "（監査役がその理由を判定する）")
 
 
 def clean_head(cwd: Path) -> str | None:
@@ -2602,12 +2451,10 @@ def launch_main(ap: Parser) -> int:
     ap.add_argument("--write", action="store_true", help="変更を許す（既定は読み取り専用）")
     ap.add_argument("--interrogate", action="store_true", help="読み取り専用の子が interrogate の審査役だと記録に残す")
     ap.add_argument("--audit", action="store_true", help="読み取り専用の子が返す前の判定（遵守の監査）の子だと記録に残す")
-    ap.add_argument("--reader", action="store_true", help="読み取り専用の子が読者役（playbook-docs-skill の 5）だと記録に残す")
-    ap.add_argument("--no-reader", metavar="理由", help="監査役（--audit）に付ける。スキル・指示ファイルを変えた仕事で読者役を省く宣言（監査役がその理由を判定する）")
     ap.add_argument("--hardest", action="store_true", help="最も難しい依頼（設計、大きな移行・リファクタリング、長い無人実行）を任せる書く子（--write と一緒に）。--model・--effort を省くと最上段で起こす")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--timeout", type=int, help="秒。既定は 1800（--hardest は 3600）。0 は省いたのと同じ。負の値は確かめない")
-    ap.add_argument("--resume", type=Path, help="前の起動の out。同じ session・同じ権限で続きから起動する（host・cwd・model・effort・write・interrogate・audit・reader・no-reader と役割（hardest）は記録から取る）")
+    ap.add_argument("--resume", type=Path, help="前の起動の out。同じ session・同じ権限で続きから起動する（host・cwd・model・effort・write・interrogate・audit と役割（hardest）は記録から取る）")
     a = ap.parse_args()
     a.session, a.grok_home, a.codex_turns, a.prev_head, a.scratch, a.history = None, None, 0, None, None, []
     a.codex_plugin_add = None
@@ -2616,8 +2463,8 @@ def launch_main(ap: Parser) -> int:
             prev = obj(json.loads((a.resume / "record.json").read_text(encoding="utf-8")))
         except (OSError, ValueError) as e:
             ap.error(f"--resume の記録を読めない: {e!r}"[:300])
-        if a.host or a.cwd or a.model or a.effort or a.write or a.interrogate or a.audit or a.reader or a.no_reader is not None or a.hardest:
-            ap.error("--resume は host・cwd・model・effort・write・interrogate・audit・reader・no-reader・hardest を前の記録から取る（違う権限で続けない）。一緒に渡さない")
+        if a.host or a.cwd or a.model or a.effort or a.write or a.interrogate or a.audit or a.hardest:
+            ap.error("--resume は host・cwd・model・effort・write・interrogate・audit・hardest を前の記録から取る（違う権限で続けない）。一緒に渡さない")
         if not (prev.get("host") in ("claude", "codex", "grok") and all(isinstance(prev.get(k), str) and prev[k] for k in ("cwd", "model_requested", "effort_requested", "session"))
                 and isinstance(prev.get("write"), bool)):
             ap.error(f"--resume の記録に、続きから起動するのに要るもの（host・cwd・model・effort・write・session）が無い: {a.resume}")
@@ -2662,9 +2509,6 @@ def launch_main(ap: Parser) -> int:
         a.session, a.grok_home = prev["session"], prev.get("grok_home") and Path(prev["grok_home"])
         a.interrogate = prev.get("interrogate") is True
         a.audit = prev.get("audit") is True
-        a.reader = prev.get("reader") is True
-        a.no_reader = prev.get("no_reader") if isinstance(prev.get("no_reader"), str) else None
-        a.revisit = prev.get("revisit") if isinstance(prev.get("revisit"), str) else None  # 続きの記録にも、次の周の関門が比べる印を残す
         a.role = prev.get("role") if prev.get("role") in CHOICES else None
         # 手で書き換えた記録の role が list・dict だと TypeError で止まる（launcher の書いた記録は文字列。守らない）
         a.codex_turns, a.prev_head, a.scratch = prev.get("codex_turns") or 0, prev.get("head"), prev.get("scratch")
@@ -2672,12 +2516,6 @@ def launch_main(ap: Parser) -> int:
         ap.error("--interrogate は読み取り専用の審査役に付ける。--write と一緒に渡さない")
     elif a.audit and (a.write or a.interrogate):
         ap.error("--audit は読み取り専用の監査役に付ける。--write・--interrogate と一緒に渡さない（審査役と監査役は別の子）")
-    elif a.reader and (a.write or a.interrogate or a.audit):
-        ap.error("--reader は読み取り専用の読者役に付ける。--write・--interrogate・--audit と一緒に渡さない（読者役は別の子）")
-    elif a.no_reader is not None and not a.audit:
-        ap.error("--no-reader は監査役（--audit）にだけ付ける")
-    elif a.no_reader is not None and not a.no_reader.strip():
-        ap.error("--no-reader には、読者役を省く理由を書く（空にしない）")
     elif a.hardest and not a.write:
         ap.error("--hardest は書く子に付ける。--write と一緒に渡す")
     elif not (a.host and a.cwd):
@@ -2694,15 +2532,6 @@ def launch_main(ap: Parser) -> int:
         a.effort = a.effort or chosen[1]
     a.timeout = a.timeout or TIMEOUTS.get(a.role, 1800)
     a.cwd = a.cwd.resolve()
-    if a.interrogate and not a.resume:
-        why = unrevisited(a.cwd)
-        if why:
-            ap.error(why)
-        a.revisit = revisit_of(a.cwd)[0]
-    if a.audit and not a.resume and a.no_reader is None and not missing_login(a.host):
-        why = reader_missing(a.cwd)
-        if why:
-            ap.error(why)
     stamp = time.strftime("%Y%m%d-%H%M%S") + '-' + secrets.token_hex(8)
     # 読み取り専用の Codex の子が書ける一時ディレクトリは、--out でなく bb-writ の状態の置き場に置く（--out は呼び出し側が選ぶので、
     # その下に置くと、対象のリポジトリや Git の管理ディレクトリの中かを判定し続けることになり、判定の穴が尽きなかった）
@@ -2739,8 +2568,7 @@ def launch_main(ap: Parser) -> int:
         pass
     rec = {"host": a.host, "cwd": str(a.cwd), "model_requested": a.model, "effort_requested": a.effort,
            **({"role": a.role} if a.role else {}), **({"chosen_by": a.chosen_by} if not a.resume else {}), "timeout_s": a.timeout,
-           "write": a.write, "interrogate": a.interrogate, "audit": a.audit, "reader": a.reader,
-           **({"no_reader": a.no_reader} if a.no_reader is not None else {}), **({"revisit": a.revisit} if getattr(a, "revisit", None) else {}), "out": str(out_dir), "session_asked": a.session, **({"resumed_from": str(a.resume.resolve())} if a.resume else {}),
+           "write": a.write, "interrogate": a.interrogate, "audit": a.audit, "out": str(out_dir), "session_asked": a.session, **({"resumed_from": str(a.resume.resolve())} if a.resume else {}),
            "load": {"cpus": os.cpu_count(), "start": load_now()},
            **({"swept": swept} if swept["removed"] or swept["problems"] else {})}
     blocked = []
@@ -2748,7 +2576,6 @@ def launch_main(ap: Parser) -> int:
 
     snapshot, why, prep, login = None, None, None, None
     contract = (CONTRACT + (WRITE_CONTRACT if a.write else READ_ONLY_CONTRACT) + (AUDIT_CONTRACT if a.audit else "")
-                + (NO_READER_CONTRACT.format(a.no_reader) if a.audit and a.no_reader is not None else "")
                 + (CLAUDE_WRITE_CONTRACT if a.host == "claude" and a.write else ""))
     try:
         if a.write:
@@ -3055,11 +2882,8 @@ def launch_main(ap: Parser) -> int:
                        + (("。監査役の判定は届けてよい（deliver: yes）。報告が挙げた整える点は、直して記録に書く（監査は立て直さない）"
                            if rec.get("deliver") == "yes" else
                            "。監査役の判定は差し戻し（deliver: no。push・pr と integrate の関門に数えない）。直して監査役を立て直すときは、前の監査の項目と、"
-                           "前の監査の commit から HEAD までの差分だけを判定させる（手順の文書の文の照合は毎回、変えた文書の全体。危険度の宣言は毎回、届ける変更の全体。"
-                           "範囲の外の候補の照合は毎回、候補の全部〔PR のレビュアーが直さなくてよいと書いた指摘の候補を除く〕を、届ける先との merge-base からの差分で）")
+                           "前の監査の commit から HEAD までの差分だけを判定させる（手順の文書の文の照合は毎回、変えた文書の全体。危険度の宣言は毎回、届ける変更の全体）")
                           if a.audit else
-                          "。直した後、次の審査役の前に「直しの見直し」の欄へ、同じ性質の箇所・直しが前提を変えた箇所・変えた節の全体の矛盾を"
-                          "探した方法と結果を書き足す（interrogate の 5）"
                           "。監査役（--audit）は、扱いを書き、直しを commit し終えて HEAD を動かさないと決めてから立てる"
                           "（審査役と同じコマンドで続けて立てない）")
                        + "（`playbook-verify` の「返す前の判定」）")

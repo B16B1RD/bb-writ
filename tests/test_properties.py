@@ -3,7 +3,7 @@
 
 順序・途中の kill・再開の約束は test_oprun_model.py が全部の順序でたどる。ここは、そのモデルの外に残る入力の形・文字コード・大きさを見る。
 揺れは次の出所から並べる。
-- 雛形: 欄の名前・括弧（省いてよい）、必須の欄（周が 3 に達すると仕組みの要否も）、欄を書く順。
+- 雛形: 欄の名前・括弧（省いてよい）、必須の欄、欄を書く順。
 - 書き足し方: 「:」の後に書く・次の行から書く・空白だけ・空行、CRLF、先頭の BOM。
 - Markdown の記号: 見出し（「#」だけ・タブ・#が 1〜3 つ）、行頭の「#12」、行の途中の「#」、表、字下げ、入れ子の箇条書き。
 - 過去の修正: 括弧を省いた名前、別の文言の括弧の行（その欄の前に書いても、その欄でない）、同じ欄の 2 回目、欄の名前で始まるだけの行、字下げした欄の名前。
@@ -66,13 +66,13 @@ def json_size(s):  # ops.jsonl に書かれる形（ensure_ascii=False）での�
     return len(json.dumps(s, ensure_ascii=False).encode()) - 2
 
 
-def check_note(t, text, empty, rounds=0):
+def check_note(t, text, empty):
     """関門と同じ経路（ファイルに書いて note_body で読む）で、空と判定される欄がちょうど empty か。"""
     with tempfile.TemporaryDirectory() as d:
         f = Path(d) / "note.md"
         f.write_bytes(text.encode("utf-8"))
         body = w.note_body(f)
-    t.assertEqual(set(w.note_gaps(body, publish=True, rounds=rounds)), set(empty), text)
+    t.assertEqual(set(w.note_gaps(body, publish=True)), set(empty), text)
 
 
 def check_tail(t, parts, lines, budget):
@@ -139,11 +139,6 @@ class TestFixedExamples(unittest.TestCase):
             with self.subTest(name):
                 check_note(self, text, empty)
 
-    def test_the_premise_field_is_needed_after_three_rounds(self):
-        premise = "- 仕組みの要否:\n- 決めたことと根拠: x"
-        check_note(self, note_with() + premise + "\n", {w.PREMISE}, rounds=w.PREMISE_ROUNDS)
-        check_note(self, note_with() + premise + "\n", set(), rounds=w.PREMISE_ROUNDS - 1)
-
     def test_tail_boundaries(self):
         for name, parts, lines, budget in TAIL_EXAMPLES:
             with self.subTest(name):
@@ -169,12 +164,10 @@ if given is not None:
 
     @st.composite
     def notes(draw):
-        """(記録の本文, 周の数, 空と判定されるべき欄の集合)。欄の行は雛形どおりか、括弧を省いた形。"""
-        rounds = draw(st.sampled_from([0, w.PREMISE_ROUNDS]))
-        req = R + ([w.PREMISE] if rounds >= w.PREMISE_ROUNDS else [])
+        """(記録の本文, 空と判定されるべき欄の集合)。欄の行は雛形どおりか、括弧を省いた形。"""
         lines, empty, written = (["# 作業の記録", ""] if draw(st.booleans()) else []), set(), set()
         for name in draw(st.permutations(w.FIELDS)):  # 欄を書く順は見ない
-            state = draw(st.sampled_from(["filled", "empty", "absent"])) if name in req else "filled"
+            state = draw(st.sampled_from(["filled", "empty", "absent"])) if name in R else "filled"
             if state == "absent":
                 empty.add(name)
                 continue
@@ -199,7 +192,7 @@ if given is not None:
             text = text.replace("\n", "\r\n")
         if draw(st.booleans()):
             text = "\ufeff" + text
-        return text, rounds, empty
+        return text, empty
 
     CHUNK = st.sampled_from(["a", "あ", "😀", "\n", " ", "\r", "\t", '"', "\x00", "é", "　"])
     RUN = st.one_of(st.integers(1, 200), st.integers(1000, 4000), st.integers(20_000, 70_000))  # 短い並び、上限の近く、64 KiB の窓の境をまたぐ長い並び
@@ -244,8 +237,8 @@ class TestInputShapes(unittest.TestCase):
         @SETTINGS
         @given(notes())
         def test_the_gate_names_exactly_the_fields_left_empty(self, case):
-            text, rounds, empty = case
-            check_note(self, text, empty, rounds)
+            text, empty = case
+            check_note(self, text, empty)
 
         @SETTINGS
         @given(parts=st.lists(st.tuples(CHUNK, RUN), min_size=1, max_size=6), lines=st.integers(1, 30),
