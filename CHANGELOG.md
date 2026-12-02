@@ -4,6 +4,20 @@ bb-writ を使う人に向けて、バージョンごとに変わったことを
 
 commit ごとの細かい変更は、各バージョンの末尾の「commit の一覧」（前のバージョンのタグとの比較）で見られる。
 
+## 0.43.0 - 2026-12-02
+
+### 変えたこと
+
+- 入口 `bb-writ` と探索の入口 `unknowns` の指揮者を、Claude Code では Opus（effort は medium のまま）で動かす。これまでは Fable で、指揮者は呼び出しのたびに約 200k の文脈を読み直し、Fable の週の利用枠を 1 日で半分使っていた。Fable は、審査役や最も難しい依頼の書く子など、launcher が立てる子の席で使う（launcher の表は変えていない）。
+- README の「Claude Code で Fable を使えないとき」の節を、「Claude Code で入口の子が止まったとき」に縮めた。入口の子がモデルのエラーなどで止まったときは、今までどおり本体を名前で呼ぶ（`/bb-writ:conduct`・`/bb-writ:explore`）か、入口を呼び直す。
+
+### 守らないこと
+
+- effort の medium は Fable の指揮者で比べて決めた値で、Opus の指揮者では比べていない。
+- 指揮者を Opus にして、仕事の時間・審査の周の数・届けた後のレビューの指摘が変わるかは、まだ実際の仕事で測っていない。
+
+commit の一覧：https://github.com/B16B1RD/bb-writ/compare/bb-writ--v0.42.0...bb-writ--v0.43.0
+
 ## 0.42.0 - 2026-12-02
 
 ### 変えたこと
