@@ -630,6 +630,17 @@ def cli_place(p: Path) -> bool:
             or bool(xdg) and os.path.isabs(xdg) and real(p) == real(Path(xdg) / "anthropic"))
 
 
+def sqlite_sidecar(p: Path) -> bool:
+    """SQLite が生きているデータベースの横に置く、空の -wal・-journal か（同じ名前から接尾辞を除いたファイルが横に在る）。
+    指揮者の Grok は ~/.grok/worktrees.db の空の -wal をチェックポイントのたびに作っては消し、自分の GROK_HOME で動いた子が
+    failed になった。.bash_profile のような sandbox の置き場所の印は、この形にならない。
+    守らない範囲: 子が作った空の -wal・-journal でも、横にデータベースが在れば数えない。-shm は数える。"""
+    for suffix in ("-wal", "-journal"):
+        if p.name.endswith(suffix) and len(p.name) > len(suffix):
+            return p.is_file() and not p.is_symlink() and p.with_name(p.name[:-len(suffix)]).is_file()
+    return False
+
+
 # 書く子が書けた作業場所で動かす git の頭。git status・ls-files が設定から走らせる core.fsmonitor を外す（コマンド行の -c は、
 # include・config.worktree の値より強く、中で起こす git にも伝わる。git 2.43 で測った。#64）。hooks（post-index-change）は
 # status に --no-optional-locks を、入れ子の設定は --ignore-submodules（all・dirty）を、呼ぶ側が付ける。
@@ -2852,7 +2863,7 @@ def launch_main(ap: Parser) -> int:
                         "task cleanup が拒否し、git add -A で commit に入る"] + rec["cwd_residue"][:20])
             try:
                 _, empty, unreadable = home_entries(skip)
-                rec["home_residue"] = sorted(f for f in empty - home_before if not cli_place(Path(f)))
+                rec["home_residue"] = sorted(f for f in empty - home_before if not cli_place(Path(f)) and not sqlite_sidecar(Path(f)))
                 if unreadable - unreadable_before:
                     raise PermissionError(f"読めない場所が増えた: {sorted(unreadable - unreadable_before)[:20]}")
             except Exception as e:

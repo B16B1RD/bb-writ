@@ -606,6 +606,9 @@ FAKE_GROK = textwrap.dedent(r'''
         os.makedirs(os.path.join(os.environ["HOME"], ".claude", "ssh"), mode=0o700)
     if mode == "home-residue":  # どの子の CLI の sandbox も、ホームに空のファイルを残しうる
         open(os.path.join(os.environ["HOME"], ".bash_profile"), "w").close()
+    if mode == "home-sqlite":  # 指揮者の Grok の SQLite が、子の実行中に空の -wal・-journal を作る（子の GROK_HOME の外）。横に db の無いものと .bash_profile も
+        for name in (".grok/worktrees.db-wal", ".grok/jobs.db-journal", ".grok/orphan.db-wal", ".bash_profile"):
+            open(os.path.join(os.environ["HOME"], name), "w").close()
     if mode == "signedout":
         print(json.dumps({"type": "error", "message": "Not signed in."})); sys.exit(1)
     if mode == "nosandbox":
@@ -3952,6 +3955,15 @@ class TestLaunch(unittest.TestCase):
             rc, rec = self.run_launch(host, "home-residue", cwd=cwd, env_extra={"HOME": str(home), "XAI_API_KEY": "k"})
             self.assertEqual((rec["status"], rec["home_residue"]), ("failed", [str(home / ".bash_profile")]), (host, rec))
             (home / ".bash_profile").unlink()
+
+    def test_an_empty_sqlite_sidecar_beside_its_database_is_not_residue(self):
+        # 指揮者の Grok が ~/.grok/worktrees.db の空の -wal を作っては消し、自分の GROK_HOME で動いた子が failed になった
+        home = Path(self.tmp.name) / "home"
+        (home / ".grok").mkdir(parents=True)
+        for db in ("worktrees.db", "jobs.db"):
+            (home / ".grok" / db).write_text("SQLite format 3\0")
+        rc, rec = self.run_launch("grok", "home-sqlite", cwd=self.grok_target(), env_extra={"HOME": str(home), "XAI_API_KEY": "k"})
+        self.assertEqual((rec["status"], rec["home_residue"]), ("failed", [str(home / ".bash_profile"), str(home / ".grok" / "orphan.db-wal")]), rec)
 
     def test_empty_places_the_child_leaves_in_the_target_fail(self):
         # 時間切れで止めた Claude Code の書く子が、対象に 0 バイトの .bashrc などと、空のディレクトリだけの .claude/ を残した（2.1.310）
