@@ -4829,6 +4829,46 @@ class TestLaunch(unittest.TestCase):
                     self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
                     self.assertNotIn(mark, prompt())
 
+    def test_a_codex_or_grok_auditor_is_told_where_a_readable_copy_of_the_skills_is(self):
+        """読み取り専用の Codex・Grok の監査役は、入れてある bb-writ（~/.codex・~/.grok・専用ログインの下）を読めず、playbook-verify の節を
+        読めなかった。launcher が自分の skills を子の書ける場所に写し、依頼文でその場所を名指しする（続きでも）。Claude Code の子には足さない。"""
+        import re
+        want = (ROOT / "skills" / "playbook-verify" / "SKILL.md").read_text()
+
+        def copy_in(prompt: str, place: Path, denies: list) -> Path:
+            m = re.search(r"bb-writ のスキルの写し: (\S+?)（", prompt)
+            self.assertTrue(m, prompt[-400:])
+            d = Path(m.group(1))
+            self.assertEqual((d / "playbook-verify" / "SKILL.md").read_text(), want)
+            self.assertIn(place.resolve(), d.parents)
+            self.assertEqual([x for x in map(Path, denies) if x == d or x in d.parents], [])
+            return d
+
+        def grok_run(*extra, cwd=None):
+            rc, rec = self.run_launch("grok" if cwd else None, extra=list(extra), cwd=cwd)
+            self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+            argv, env = self.grok_argv()
+            deny = next(json.loads(l.split("=", 1)[1]) for l in self.grok_profile_of(argv, env).splitlines() if l.startswith("deny ="))
+            copy_in(argv[argv.index("-p") + 1], Path(env["GROK_HOME"]), deny)
+            return rec
+
+        def codex_run(*extra, host="codex"):
+            rc, rec = self.run_launch(host, extra=list(extra))
+            self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+            argv = json.loads(self.args_file.read_text())
+            copy_in(argv[-1], Path(rec["scratch"]), [k for k, v in fs_rules(argv).items() if v == "deny"])
+            return rec
+
+        rec = codex_run("--audit")
+        codex_run("--resume", rec["out"], host=None)
+        rec = grok_run("--audit", cwd=self.grok_target())
+        grok_run("--resume", rec["out"])
+        prompt = lambda: next(x for x in json.loads(self.args_file.read_text()) if "報告の形（bb-writ の委任の約束）" in x)
+        for host, extra in (("claude", ["--audit"]), ("codex", [])):
+            rc, rec = self.run_launch(host, extra=extra)
+            self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+            self.assertNotIn("bb-writ のスキルの写し", prompt())
+
     def test_an_auditor_must_say_whether_to_deliver_and_the_record_keeps_it(self):
         """監査役の報告は deliver（yes か no）を持つ。無いか値が違えば invalid-report（続きの起動でも）。no も、テストを実行できなかった
         not-run も、判定を記録（委任の記録の行と record.json の両方。work.py は両方を照らす）に残す（work.py が関門に数えないのは

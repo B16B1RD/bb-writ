@@ -912,6 +912,19 @@ def secret_denies(keep: list[Path], env: dict, targets: list[Path] | None = None
     return sorted(str(d) for d in places if not any(o in d.parents for o in places))
 
 
+def audit_skills(place: Path) -> str:
+    """読み取り専用の Codex・Grok の監査役のために、launcher 自身の skills を place（子が読めて書ける、起動ごとの置き場。片付けが消す）の
+    bb-writ-skills に写し直し、その場所を名指しする依頼文の 1 行を返す。入れてある bb-writ（~/.codex・~/.grok・専用ログインの下）は
+    secret_denies が拒むので、監査役は playbook-verify を読めなかった。拒む範囲は広げない（~/.codex を 1 つずつ拒むと、指揮者の Codex が
+    名前の付け替えで書き換える auth.json などが開く）。
+    守らない範囲: 子は写しを書き換えられる（自分が読むものだけ）。写すのは launcher の置き場の skills で、指揮者が読んだ写しと版が違えば違う。"""
+    dest = place.resolve() / "bb-writ-skills"
+    shutil.rmtree(dest, ignore_errors=True)  # 続きでは写し直す（前の起動の子が書き換えたかもしれない）
+    shutil.copytree(Path(__file__).resolve().parents[1] / "skills", dest)
+    return (f"\nbb-writ のスキルの写し: {dest}（`playbook-verify/SKILL.md` など、bb-writ のスキルはこの下を読む。"
+            "入れてある bb-writ の置き場は、この子からは読めない）。\n")
+
+
 def codex_read_only(scratch: Path, cwd: Path, env: dict) -> tuple[list[str], list[str]]:
     """読み取り専用の Codex の権限と、拒む場所。read-only を継ぎ、書けるのは起動ごとの一時ディレクトリ（$TMPDIR）だけ。
     -s read-only では mktemp -d も失敗し、テストを動かせない審査役が読んだだけの判定を返した（0.163.0）。
@@ -1372,6 +1385,8 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
             home, profile = grok_home(login, "read-only", [], secret_denies(keep, read_only_env(env)))
         if src:
             copy_grok_session(src, a.grok_home, home)
+        if a.audit:
+            prompt += audit_skills(home)
         # 親の GROK_*（GROK_AGENT・GROK_SANDBOX・GROK_CONFIG など）と API キーを渡さない。API キーがあるとログインの代わりに別料金の API へ落ちる
         env = {k: v for k, v in env.items() if not k.startswith("GROK_") and k not in ("XAI_API_KEY", "RUST_LOG")}
         if not a.write:
@@ -1408,6 +1423,8 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
         env["CODEX_HOME"] = str(home)
         mode, a.codex_denies = codex_read_only(scratch, a.cwd, env)
         env["TMPDIR"] = str(scratch.resolve())
+        if a.audit:
+            prompt += audit_skills(scratch)
     # 再開（exec resume）は -C・-c・--add-dir などを受けないので、exec の側に置いたまま、依頼の前に挟む（0.164.0 で、権限も同じまま続いた）
     cmd = ["codex", "exec", "--json", "-m", a.model, "-c", f'model_reasoning_effort="{a.effort}"',
            "--skip-git-repo-check", "-C", str(a.cwd), *mode, *(["resume", a.session] if a.resume else []), prompt]
