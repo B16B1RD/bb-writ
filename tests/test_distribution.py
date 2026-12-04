@@ -304,10 +304,13 @@ class TestSkills(unittest.TestCase):
     def test_findings_are_taken_by_harm_and_only_harm_paths_become_candidates(self):
         """正しいが支障の無い指摘を直し、直した差分に次の指摘が付いて、指摘と直しの周が終わらなかった。
         Issue に回しても、移った先で同じ周が起きた。指摘は害で受け、まだ起きていない入力の指摘は経路・壊れるもの・関門で決め、
-        直さない指摘と害を示せない発見は候補にしない。目印の句が在ることだけを見る。読んだモデルが従うかは見ない。"""
+        直さない指摘と害を示せない発見は候補にしない。Issue の目的の文に当たるだけの、まだ起きていない入力の指摘も害で決め、
+        この変更が足したものへの指摘は、外すか狭めて完了の条件を満たせるならそうする（検証役の指摘を Issue の目的の文で受け、
+        足した仕組みを直すたびに次の指摘が付き、人のレビューもその仕組みに付いた）。目印の句が在ることだけを見る。読んだモデルが従うかは見ない。"""
         conduct = (ROOT / "skills" / "conduct" / "SKILL.md").read_text(encoding="utf-8")
         interrogate = (ROOT / "skills" / "interrogate" / "SKILL.md").read_text(encoding="utf-8")
         deliver = (ROOT / "skills" / "playbook-deliver" / "SKILL.md").read_text(encoding="utf-8")
+        verify = (ROOT / "skills" / "playbook-verify" / "SKILL.md").read_text(encoding="utf-8")
         for path, text, mark in (
                 ("conduct", conduct, "正しいだけの指摘は直さない。まだ起きていない入力の指摘は、その (b) の経路・壊れるもの・関門で決める"),
                 ("conduct", conduct, "Important でない指摘は、直さず Issue の候補にも回さず、確かめた事実（経路・壊れるもの・関門）だけで理由を書いて閉じ"),
@@ -315,7 +318,10 @@ class TestSkills(unittest.TestCase):
                 ("conduct", conduct, "この環境で誰が何で困るかの経路・根拠の場所・目的と完了の条件・範囲の外"),
                 ("interrogate", interrogate, "その経路で壊れるものを並べる（壊れるものを示せない経路は数えない）"),
                 ("interrogate", interrogate, "起きても気付ける関門（必須の CI・検査・レビュー）を通らないか、気付いた後に戻せないときだけ (b) にする。ほかは、起きてから直す。"),
-                ("playbook-deliver", deliver, "起票する Issue の本文にも、同じ欄（目的・完了の基準・範囲外）を書く。")):
+                ("playbook-deliver", deliver, "起票する Issue の本文にも、同じ欄（目的・完了の基準・範囲外）を書く。"),
+                ("conduct", conduct, "足したものを外すか狭めて完了の条件を満たせるかを確かめる。満たせるなら外すか狭め、足したものを直さない"),
+                ("interrogate", interrogate, "依頼や Issue の目的の文がその入力に当たると読めても、完了の条件に書かれていなければ、ここに入る"),
+                ("playbook-verify", verify, "まだ起きていない入力の指摘のうち `interrogate` の 5 の (b) に当たらないもの")):
             self.assertIn(mark, text, f"skills/{path}/SKILL.md に「{mark}」が無い")
 
     def test_delegate_says_a_refused_launch_leaves_a_rejected_record_to_wait_on(self):
