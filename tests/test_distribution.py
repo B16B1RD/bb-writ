@@ -306,7 +306,8 @@ class TestSkills(unittest.TestCase):
         Issue に回しても、移った先で同じ周が起きた。指摘は害で受け、まだ起きていない入力の指摘は経路・壊れるもの・関門で決め、
         直さない指摘と害を示せない発見は候補にしない。Issue の目的の文に当たるだけの、まだ起きていない入力の指摘も害で決め、
         この変更が足したものへの指摘は、外すか狭めて完了の条件を満たせるならそうする（検証役の指摘を Issue の目的の文で受け、
-        足した仕組みを直すたびに次の指摘が付き、人のレビューもその仕組みに付いた）。目印の句が在ることだけを見る。読んだモデルが従うかは見ない。"""
+        足した仕組みを直すたびに次の指摘が付き、人のレビューもその仕組みに付いた）。扱いは決まった順で決め、指摘の前提と案や利用者の問い返しで
+        結論を動かさない（PR のレビューの指摘の前提を確かめずに採り、利用者に問い返されると理由を示さずに逆の結論へ移った）。目印の句が在ることだけを見る。読んだモデルが従うかは見ない。"""
         conduct = (ROOT / "skills" / "conduct" / "SKILL.md").read_text(encoding="utf-8")
         interrogate = (ROOT / "skills" / "interrogate" / "SKILL.md").read_text(encoding="utf-8")
         deliver = (ROOT / "skills" / "playbook-deliver" / "SKILL.md").read_text(encoding="utf-8")
@@ -319,7 +320,10 @@ class TestSkills(unittest.TestCase):
                 ("interrogate", interrogate, "その経路で壊れるものを並べる（壊れるものを示せない経路は数えない）"),
                 ("interrogate", interrogate, "起きても気付ける関門（必須の CI・検査・レビュー）を通らないか、気付いた後に戻せないときだけ (b) にする。ほかは、起きてから直す。"),
                 ("playbook-deliver", deliver, "起票する Issue の本文にも、同じ欄（目的・完了の基準・範囲外）を書く。"),
-                ("conduct", conduct, "足したものを外すか狭めて完了の条件を満たせるかを確かめる。満たせるなら外すか狭め、足したものを直さない"),
+                ("conduct", conduct, "足したものを外すか狭めて完了の条件を満たせるなら、害の大きさを問わず外すか狭め、足したものを直さない"),
+                ("conduct", conduct, "扱いは次の 1〜3 を順に見て、最初に当たったもので決める"),
+                ("conduct", conduct, "指摘の前提（コード・文書についての主張）と直し方の案は、実物で確かめるまで採らない"),
+                ("conduct", conduct, "問い返しは決め直す合図で、答えの向きではない"),
                 ("interrogate", interrogate, "依頼や Issue の目的の文がその入力に当たると読めても、完了の条件に書かれていなければ、ここに入る"),
                 ("playbook-verify", verify, "まだ起きていない入力の指摘のうち `interrogate` の 5 の (b) に当たらないもの")):
             self.assertIn(mark, text, f"skills/{path}/SKILL.md に「{mark}」が無い")
