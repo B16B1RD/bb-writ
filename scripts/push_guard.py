@@ -2,8 +2,7 @@
 """Claude Code の PreToolUse の hook（hooks/hooks.json）。入口 bb-writ か本体 conduct を呼んだセッションで、関門（work.py op run）を
 通さずに外へ出す Bash のコマンド（git push・gh pr create・gh pr merge・gh release create）を拒否する。
 
-入口も本体も呼ばないセッション（bb-writ を使っていない仕事）と、判定できない入力は通す。親の会話記録が無い・読めないときも、
-子の Bash では子の会話記録を見る（entry_child）。親の会話記録の印でも子の会話記録でも決まらなければ通す。
+入口も本体も呼ばないセッション（bb-writ を使っていない仕事）と、判定できない入力は通す。会話記録が無い・読めないときも通す。
 hooks.json は Bash のすべての呼び出しでこれを起こし、外へ出すコマンドかはここで見る（Claude Code の if の欄は使わない。Grok Build は
 if の欄のある handler を飛ばして読み込みのエラーを出す。Claude Code の文書も、if は $() などを含む呼び出しでは型によらず hook を
 起こすと書き、判定はここに残る。Grok Build の呼び出しは tool_name が run_terminal_command で、会話記録の形も違うので、ここでは通す）。
@@ -13,18 +12,6 @@ op run の中の git push は、op run が Bash を通さずに起こすので�
 コマンドの読み方は、普段の書き方（連結、複数行の引用符、"$(cat <<'EOF' …)" の中の heredoc、前置きの代入と包むコマンド）を
 bash と同じに読む所までにする。それより珍しい書き方（別の語に包む sh -c・eval・xargs、変数に入れたコマンド名、別名・関数）は
 読まない（下の「守らない範囲」）。
-
-入口は別の子（指揮者）として動くので、親の会話記録の印だけでは、次の 2 つの場面で指揮者の素の push が通った（2026-11-20、
-Claude Code 2.1.329）。非対話で --input-format stream-json に本文をブロックの並びで渡して入口を呼ぶと、入力を受け付けた行に本文が
-無い。対話で、指揮者が動いている間に親で /clear を打つと、hook に届く transcript_path と session_id が新しいセッションのものになる。
-そこで、子の Bash の呼び出し（hook の入力に agent_id が在る。親の Bash には無い。agent_type は、入口の子の
-見分けに使わない）では、子の会話記録も見る（entry_child）。入口の子の会話記録の先頭の行は、入口のスキルの本文を読み込んだ行
-（content が「Base directory for this skill: <プラグインの置き場>/skills/bb-writ」で始まる）。孫（指揮者が Agent ツールで立てた子）は、
-同じ置き場の meta.json の parentAgentId でたどる。cache に写すプラグインの置き場は更新のたびに変わるので、先頭の行の置き場は、
-hook の置き場と同じ場所か、同じ親の下の別の置き場（バージョンの兄弟）なら同じ入口と数える（same_entry）。
-指揮者自身の会話が要約された後（子の会話記録の先頭の行は残る）と、プラグインを更新して置き場が変わった後（/reload-plugins で hook が
-新しい置き場のものに替わり、先頭の行は前の置き場を指す。親は /clear の後）の、指揮者の素の push も拒否された（2026-11-29、
-Claude Code 2.1.332、WSL2）。
 
 守らない範囲（守るのは、上の読み方と前置きで書いた普段の書き方だけ。判定できなければ通し、このスクリプトを読めなければ hook も 0 で終わる）:
 - 通す書き方: 別の語に包む（sh -c '…'・eval・xargs・trap・coproc・find -exec・| sh・env -S "git push"）、前置きの一覧に無い包むコマンド
@@ -36,57 +23,20 @@ Claude Code 2.1.332、WSL2）。
 - 誤って止める書き方: 配列の代入（a=(git push)）、関数の定義（f() { git push; }）、env -S x git push、git --version push・
   git --exec-path /x push・git --super-prefix p push・command -v git push、gh pr create -h、副コマンドの前の gh --help、まとめた
   短い引数の dry-run（git push -nq）。
-- 指揮者を見分けずに通す形: プラグインの置き場の道筋に改行が在る、子の会話記録の名前のものが FIFO（hook が時間の上限で終わる）、
-  孫の meta.json が無い、hook の置き場と親の違う置き場で始まった指揮者（marketplace や入れ方を替えた後）、入口の skills/bb-writ 自体が
-  symlink の置き場で、別のバージョンの置き場で始まった指揮者、前のバージョンの hook を使い続けるセッションで、そのバージョンの置き場が片付けで消えた後、
-  綴り（大文字小文字・Unicode の正規化）だけが違う道筋のうち、device と inode で比べられない（権限が無い）もの、末尾の skills/bb-writ を
-  別の綴りで書いた、別のバージョンの置き場で始まった指揮者。
-- 指揮者と誤って数える形: 入口と関係のない子の先頭の行が、このプラグインの入口の置き場の文で始まる、過去の指揮者と同じ agent_id が
-  関係のない子に付く、hook の置き場と同じ親の下の別のディレクトリの skills/bb-writ を読み込んだ子（same_entry）、先頭の行の道筋が
-  空か相対で、hook の作業ディレクトリから解くと入口の置き場か、その隣の skills/bb-writ になる、device と inode が別の場所どうしで
-  重なる置き場（inode を一意に持たないファイルシステム）の、別の場所。
 - 入口を呼ばないセッションは止めない。書き手の本文や道具の結果、ほかのスラッシュの引数に写った印は、入口を呼んだ印と数えない。
   Codex と Grok Build では止めない（入口の文だけ）。macOS の実物の Claude Code では流していない。
 """
-import glob
 import json
-import os
-import re
 import sys
 
-# 入口を呼んだ印。Skill ツールの呼び出しと、利用者がスラッシュで呼んだときの記録（2026-11-18、Claude Code 2.1.327 で確かめた形）。
-# 入口は fork するスキルで、スラッシュで呼ぶと、記録は <command-name> の形にならず、本文の先頭が「/名前 引数」のままの行になる
-# （2026-11-20、2.1.328。対話でも非対話でも）。指揮者（fork した子）の Bash でも、hook に届く会話記録は親のもの。
-# 非対話の実行では、その利用者の行は指揮者が終わるまで書かれず、指揮者の Bash の時点で在るのは、入力を受け付けた行
-# （type が queue-operation、content が入力の文）だけだった（同日）。この行も印に数える。
-# 短い名前 /bb-writ で呼んでも入口は fork し、入力を受け付けた行の content は打ったままの「/bb-writ 引数」だった（2026-11-20、
-# 2.1.329、非対話）。指揮者が終わってから書かれる利用者の行は「/bb-writ:bb-writ 引数」に展開されていた。そこで、正式な名前と
-# 短い名前の両方を、利用者の行にも入力を受け付けた行にも同じ比べ方（slash_line）で数える（利用者の行に短い名前が打ったままで
-# 残る形は見ていないが、残っていれば数える）。先頭に空白・改行のある入力は、非対話では fork せず、普通の文として親のモデルに
-# 届いた。対話では Claude Code が先頭の空白を削って入口を呼び、行は /bb-writ:bb-writ で始まる（同日、2.1.329）。どちらでも、
-# 先頭に空白・改行のある行は数えない。
+# 入口を呼んだ印。Skill ツールの呼び出しと、利用者がスラッシュで呼んだときの記録（本文の先頭の <command-message>・<command-name>。
+# 2026-11-18、Claude Code 2.1.327 で確かめた形）。短い名前 /bb-writ で呼んだ記録の名前は /bb-writ のまま（2026-12-06 に会話記録の形で見た）。
 # 本体 bb-writ:conduct も印に数える（続きの引き受けや要約の後に、入口を通らずに本体を直に呼んだセッションも、進め方の全文を持つ）。
-# 本体の短い名前 conduct は数えない（ほかのプラグインの同じ名前のスキルと区別できない）。本体の名前で始まる素の行も数えない
-# （本体は fork しないので、スラッシュで呼ぶと <command-name> の形の行が先に書かれる）
+# 本体の短い名前 conduct は数えない（ほかのプラグインの同じ名前のスキルと区別できない）。
+# 子（subagent）の Bash でも、hook に届く会話記録は親のもの（2026-11-20、2.1.328 に、そのころ fork した入口の子で見た形）
 ENTRY_SKILLS = {"bb-writ:bb-writ", "bb-writ", "bb-writ:conduct"}
-ENTRY_NAME = "/bb-writ:bb-writ"
-ENTRY_SLASHES = (ENTRY_NAME, "/bb-writ")
-SLASH_NAMES = {ENTRY_NAME, "/bb-writ:conduct"}
+SLASH_NAMES = {"/bb-writ:bb-writ", "/bb-writ", "/bb-writ:conduct"}
 SLASH_HEADS = ("<command-message>", "<command-name>")
-
-# 入口の子（指揮者）とその子孫の見分け方（2026-11-20、2.1.329。非対話の 7 つの呼び方と対話の 8 つの場面で、指揮者の Bash の入力を見た）。
-# 子の会話記録は <transcript_path の置き場>/<セッションの ID>/subagents/agent-<agent_id>.jsonl。入口の子の先頭の行は
-# {"type": "user", "isMeta": true, "message": {"role": "user", "content": "Base directory for this skill: <置き場>/skills/bb-writ\n\n…"}}。
-# /clear の後は、新しいセッションの置き場にも同じ名前のファイルができる（続きの行だけ）。前のセッションの置き場のものは残り、
-# 先頭は入口の行のままなので、全部のセッションの置き場から探す。孫の先頭の行は入口の行でなく、同じ置き場の
-# agent-<孫の id>.meta.json の parentAgentId が指揮者の agent_id（指揮者の meta.json に parentAgentId は無い）。
-GLOB_SAFE_AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
-# 先頭の行を読む長さの上限。入口の行の content は、入口の本文の後ろに「ARGUMENTS: <依頼文>」を含むので、依頼が長いと行も長い
-# （約 26 万字を超える依頼で、262,144 字の上限では行が切れて読めなかった）。上限を超える行は、JSON として読めず、当たらなかったものとして通す
-FIRST_ROW_LIMIT = 16777216
-BASE_HEAD = "Base directory for this skill: "
-ENTRY_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills", "bb-writ")
-ANCESTOR_LIMIT = 8
 
 SEPARATORS = set(";&|{}!\n")
 KEYWORDS = {"then", "else", "do", "elif", "if", "while", "until"}
@@ -321,13 +271,13 @@ REASON = ("bb-writ: 外に出す操作は、playbook-deliver のとおり work.p
           "work.py を実行できなければ、出さずにエラーを利用者に返す。利用者が自分で出すなら、利用者がターミナルで実行する。")
 
 
-def used_entry(path: str, skills=ENTRY_SKILLS, slashes=SLASH_NAMES) -> bool:
+def used_entry(path: str) -> bool:
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             if "bb-writ" not in line:
                 continue
             try:
-                if entry_in(json.loads(line), skills, slashes):
+                if entry_in(json.loads(line)):
                     return True
             except Exception:
                 continue
@@ -342,107 +292,18 @@ def slash_name(text: str):
     return text[start + len("<command-name>"):end].strip() if start != -1 and end != -1 else None
 
 
-def slash_line(text: str) -> bool:
-    """文が、入口をスラッシュで呼ぶ形か。入口の 2 つの名前（/bb-writ:bb-writ と短い名前 /bb-writ）のどちらかで始まり、名前の直後が
-    空白の類（空白・タブ・改行など）か文の終わり。先頭の空白・改行は削らずに比べる（先頭に空白のある入力は、非対話では入口を呼ばない）。
-    利用者の行・入力を受け付けた行の本文（push_guard）と、hook に届いた入力（conductor_hint.py）の両方に、この 1 つの比べ方を使う。"""
-    return any(text == name or text.startswith(name) and text[len(name)].isspace() for name in ENTRY_SLASHES)
-
-
-def entry_in(row: dict, skills=ENTRY_SKILLS, slashes=SLASH_NAMES) -> bool:
-    """1 行が入口（か本体）を呼んだ印か。Skill ツールの呼び出しか、利用者の行の先頭のスラッシュの記録の名前が入口・本体のものか、
-    利用者の行・入力を受け付けた行の文が入口の名前（正式な名前か短い名前。slash_line）で始まるもの。書き手の本文や道具の結果、
-    ほかのスラッシュの引数に写った印の文字列、文の途中に書かれた名前、先頭に空白・改行のある行、本体の名前で始まる素の行は数えない。
-    skills・slashes は数える名前（既定は入口と本体。conductor_hint.py は入口だけを渡す）。slashes は <command-name> の記録の名前にだけ
-    効き、行の先頭の素の名前（slash_line）は、いつも入口の 2 つの名前で比べる。"""
-    if row.get("type") == "queue-operation":
-        return slash_line(row["content"])
+def entry_in(row: dict) -> bool:
+    """1 行が入口（か本体）を呼んだ印か。Skill ツールの呼び出しか、利用者の行の先頭のスラッシュの記録の名前が入口・本体のもの。
+    書き手の本文や道具の結果、ほかのスラッシュの引数に写った印の文字列は数えない。"""
     message = row.get("message") or {}
     content, by_user = message.get("content"), message.get("role") == "user"
     if isinstance(content, str):
-        return by_user and (slash_name(content) in slashes or slash_line(content))
+        return by_user and slash_name(content) in SLASH_NAMES
     for b in content if isinstance(content, list) else []:
-        if b.get("type") == "tool_use" and b.get("name") == "Skill" and (b.get("input") or {}).get("skill") in skills:
+        if b.get("type") == "tool_use" and b.get("name") == "Skill" and (b.get("input") or {}).get("skill") in ENTRY_SKILLS:
             return True
-        if by_user and b.get("type") == "text" and (slash_name(b.get("text") or "") in slashes or slash_line(b.get("text") or "")):
+        if by_user and b.get("type") == "text" and slash_name(b.get("text") or "") in SLASH_NAMES:
             return True
-    return False
-
-
-def first_row(path: str):
-    with open(path, encoding="utf-8", errors="replace") as f:
-        return json.loads(f.readline(FIRST_ROW_LIMIT))
-
-
-def same_entry(base: str, entry: str) -> bool:
-    """先頭の行の道筋 base が、hook の置き場の入口 entry（<親>/<名前>/skills/bb-writ）と同じ入口か。同じ場所か、同じ親の下の別の
-    置き場（バージョンの兄弟）の skills/bb-writ（<親>/<別の名前>/skills/bb-writ）なら同じ入口と数える。どちらも実体の道筋に直す。同じ場所は、
-    先に、実体の道筋の一致か、両方が在って同じ実体（os.path.samefile。同じ device と inode）かで見る（入口の skills/bb-writ 自体が
-    symlink の置き場では、実体の道筋が skills/bb-writ で終わらないので、兄弟の比べには当たらない）。兄弟は道筋の部品で比べる（違って
-    よいのは <名前> の 1 段だけ。末尾の skills/bb-writ は文字列のまま比べる。文字列の前方一致では比べない）。<親> は、部品の一致か、
-    両方が在って同じ実体かで見る（どちらも、道筋の段の数が同じときだけ）。realpath は綴り（大文字小文字・Unicode の正規化）をそろえないので、綴りをそろえる置き場（大文字小文字なら、
-    macOS の APFS の既定と WSL2 の drvfs）で同じ場所を別の綴りで書いた道筋は、device と inode で同じと数える。比べられない（無い・権限が無い）
-    ときは、文字列の比べの結果のまま（置き場が無くても文字列で比べる）。名前の形（バージョンの文字列か）は見ない。
-
-    理由: cache に写すプラグインの置き場は cache/<marketplace>/<plugin>/<バージョン>/ で、更新のたびに変わる（公式の文書 plugins/loading）。
-    前のバージョンの置き場で始まった指揮者の先頭の行は、前のバージョンの置き場を指したまま続く。
-    誤って数える形: hook の置き場と同じ親の下の、別のディレクトリの skills/bb-writ を読み込んだ子も、同じ入口と数える。cache に写す形
-    では、別のバージョンの置き場。置き場からそのまま読む形（--plugin-dir・手元のディレクトリの marketplace）では、置き場の隣のディレクトリ
-    （例: 置き場がホームの直下なら、ホームの .claude/skills/bb-writ）。
-    守らない範囲は module の docstring。"""
-    base, entry = os.path.realpath(base), os.path.realpath(entry)
-    if base == entry or same_file(base, entry):
-        return True
-    b, e = base.split(os.sep), entry.split(os.sep)
-    return (len(b) == len(e) >= 4 and b[-2:] == e[-2:] == ["skills", "bb-writ"]
-            and (b[:-3] == e[:-3] or same_file(os.sep.join(b[:-3]), os.sep.join(e[:-3]))))
-
-
-def same_file(a: str, b: str) -> bool:
-    """a と b が、在る同じ実体（同じ device と inode）か。比べられない（os.path.samefile が OSError か ValueError を出す。無い・権限が無い・道筋に NUL がある、など）なら偽。"""
-    try:
-        return os.path.samefile(a, b)
-    except (OSError, ValueError):
-        return False
-
-
-def entry_row(row) -> bool:
-    content = row["message"]["content"]
-    texts = [content] if isinstance(content, str) else [b.get("text") for b in content if b.get("type") == "text"]
-    return any(isinstance(t, str) and t.startswith(BASE_HEAD)
-               and same_entry(t[len(BASE_HEAD):].split("\n", 1)[0], ENTRY_DIR) for t in texts)
-
-
-def entry_child(transcript_path, agent_id) -> bool:
-    """hook の入力の agent_id の子が、このプラグインの入口の fork した子（指揮者）か、その子孫か。子の会話記録を、
-    transcript_path の置き場の全部のセッションの置き場から探し、先頭の行を見る。当たらなければ meta.json の parentAgentId を
-    ANCESTOR_LIMIT 段までたどる。読めないもの（ファイルが無い、JSON でない、形が違う、権限が無い）は当たらなかったものとして飛ばす。"""
-    try:
-        sessions = glob.escape(os.path.dirname(transcript_path))
-    except Exception:
-        return False
-    seen, current = set(), [agent_id]
-    for _ in range(ANCESTOR_LIMIT + 1):
-        parents = []
-        for aid in current:
-            if not isinstance(aid, str) or not GLOB_SAFE_AGENT_ID.fullmatch(aid) or aid in seen:
-                continue
-            seen.add(aid)
-            for path in glob.glob(os.path.join(sessions, "*", "subagents", f"agent-{aid}.jsonl")):
-                try:
-                    if entry_row(first_row(path)):
-                        return True
-                except Exception:
-                    continue
-            for path in glob.glob(os.path.join(sessions, "*", "subagents", f"agent-{aid}.meta.json")):
-                try:
-                    with open(path, encoding="utf-8", errors="replace") as f:
-                        parents.append(json.loads(f.read(FIRST_ROW_LIMIT))["parentAgentId"])
-                except Exception:
-                    continue
-        if not parents:
-            return False
-        current = parents
     return False
 
 
@@ -452,12 +313,7 @@ def main() -> int:
         command = (d.get("tool_input") or {}).get("command") or ""
         if d.get("tool_name") != "Bash" or not outward(command):
             return 0
-        path = d.get("transcript_path")
-        try:
-            marked = used_entry(path)
-        except Exception:
-            marked = False
-        if not (marked or entry_child(path, d.get("agent_id"))):
+        if not used_entry(d.get("transcript_path")):
             return 0
     except Exception:
         return 0

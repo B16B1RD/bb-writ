@@ -173,7 +173,7 @@ bb-writ が立てる子が Fable を使えないときの動きは、[`delegate`
 - 学び：`reflect`（振り返って行き先へ送る）、`correct`（繰り返す誤りを起こせなくする）。
 - 探索：`unknowns`（実装前に、盲点の洗い出しや案の比較をする）。進め方の全文は本体 `explore` にある。使い方は[スキルの使い方](docs/skills.md)の「3. unknowns（実装の前の探索）」にある。
 - 原則：1 本ずつ別のスキル `principle-*`（18 本）。本体の「原則の索引」から、仕事の局面に当たるものだけを呼ぶ。
-- 守りの hook（Claude Code。`scripts/push_guard.py`）：入口 `bb-writ` か本体 `conduct` を呼んだセッション（入口が立てた指揮者とその子孫を含み、指揮者が launcher で立てる子は含まない）で、関門（push・PR の前の照合。`work.py op run`）を通さない普段の書き方の `git push`・`gh pr create`・`gh pr merge`・`gh release create` を拒否する。探索の入口 `unknowns` だけを呼んだセッションは、対象でない。範囲と止めない書き方は `scripts/push_guard.py` の docstring にある。Codex と Grok Build では何も止めない（関門を通さずに外へ出さないことは、入口のスキルの文が求める）。
+- 守りの hook（Claude Code。`scripts/push_guard.py`）：入口 `bb-writ` か本体 `conduct` を呼んだセッション（launcher で立てる子は含まない）で、関門（push・PR の前の照合。`work.py op run`）を通さない普段の書き方の `git push`・`gh pr create`・`gh pr merge`・`gh release create` を拒否する。探索の入口 `unknowns` だけを呼んだセッションは、対象でない。範囲と止めない書き方は `scripts/push_guard.py` の docstring にある。Codex と Grok Build では何も止めない（関門を通さずに外へ出さないことは、入口のスキルの文が求める）。
 
 ## 任意機能の準備
 
