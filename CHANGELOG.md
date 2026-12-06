@@ -4,6 +4,14 @@ bb-writ を使う人に向けて、バージョンごとに変わったことを
 
 commit ごとの細かい変更は、各バージョンの末尾の「commit の一覧」（前のバージョンのタグとの比較）で見られる。
 
+## 0.47.5 - 2026-12-06
+
+### 変えたこと
+
+- プラグインを使うときの動きは変わらない。bb-writ を直す人向けに、`skills/` のスキルを `docs/skills.md` の一覧へ載せないままにすると配布の検査が落ちるようにした。`tests/test_distribution.py` の `test_the_skills_guide_names_every_skill` が、載っていないスキルの名前で落ち、足す節を名指しする（#129）。
+
+commit の一覧：https://github.com/B16B1RD/bb-writ/compare/bb-writ--v0.47.4...bb-writ--v0.47.5
+
 ## 0.47.4 - 2026-12-05
 
 ### 直したこと
