@@ -11,7 +11,7 @@ https://github.com/user-attachments/assets/dd9c669e-0d1e-4645-a631-ea70809b345a
 基本機能に要るもの。基本機能は、手元で調べる・直す・確かめて、手元のブランチに入れるまでの使い方。push・PR まで頼む場合と、`delegate`・`interrogate`・`reflect`・`playbook-eval` を使う場合は、[任意機能の準備](#任意機能の準備)も要る。
 
 - OS：Linux・macOS・WSL2。Windows のネイティブ環境（PowerShell など）は対象外。入口がファイルに書く前に実行する `scripts/work.py` が、Unix にしか無い `fcntl` を使うので動かない。読むだけの使い方も、ネイティブ環境では確かめていない。Windows では、WSL2 の中に CLI を入れて、その中で起動する。
-- CLI：Claude Code・Codex・Grok Build のどれか 1 つ。Claude Code では、入口は Opus で動く別の子（指揮者）として立つ。入口の子がモデルのエラーで止まるときは、入口の代わりに本体を名前で呼ぶ（[Claude Code で入口の子が止まったとき](#claude-code-で入口の子が止まったとき)）。入口が別の子として動くことを確かめたバージョンは、2.1.328 と 2.1.329。
+- CLI：Claude Code・Codex・Grok Build のどれか 1 つ。
 - Python：3.9 以上を `python3` で起動できること。標準ライブラリだけを使うので、パッケージは要らない。macOS では、Command Line Tools に付く `python3`（3.9）で足りる。
 - git：2.38 以上（`git --version`）。タスクの作業場所の一覧に 2.36、squash・rebase で統合した後の片付けの確認に 2.38 で入った機能を使う。macOS では、Command Line Tools に付く `git` がこれ以上なら足りる（macOS 15 の Command Line Tools は 2.39.5 と報告されているが、手元では確かめていない）。
 - GitHub CLI（`gh`、ログイン済み）：Issue・PR を名指しして頼むときと、push・PR などの外部操作の前にアカウントと書き込み権限を確かめるときに使う。gh が無いと、名指しした Issue・PR の本文とコメントを読めず、GitHub への外部操作はこの確かめで止まる。Issue・PR を名指しせずに、リポジトリを読む・手元で直すだけなら要らない。
@@ -80,8 +80,6 @@ Grok Build:
 /bb-writ README を読み、このプロジェクトの使い方を説明して。ファイルは変更しないで。
 ```
 
-Claude Code では、入口は呼んだセッションとは別の子（指揮者）として、背景で動く。指揮者に届くのは、呼んだときの依頼文だけで、それまでの会話は見えない。指揮者への返事と追加の依頼は、呼んだセッション（親）の入力欄に打てばよい。親が、打った文を変えずに指揮者へ渡す（動いている指揮者にも、終わった指揮者にも）。指揮者を開いて直接打ってもよい（動いている間は画面下の一覧で ↓ を 2 回押して Enter、終わった後は `/tasks` から指揮者を開いて入力欄に打つ）。詳しくは[スキルの使い方](docs/skills.md)の「2. bb-writ（入口）」にある。
-
 Claude Code は、普通の依頼文だけでは入口を使わない。入口の名前を付けずに使わせるには、作業するリポジトリの `CLAUDE.md` に「技術的な仕事は、まず bb-writ:bb-writ スキルを使って始める」と書く。Codex と Grok Build は、入口の名前を付けない普通の依頼でも入口を最初に読んだ（テストでの観測）。どの CLI でも hook の設定は要らない。
 
 CLI を非対話で動かすときは（`claude -p` など）、Claude Code では `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` を付ける。付けないと、背景の処理の途中の文（「終わると通知が届きます」など）が結果として出て、`--output-format json` や stream-json の利用者が完成の報告と取り違える。
@@ -89,21 +87,6 @@ CLI を非対話で動かすときは（`claude -p` など）、Claude Code で�
 ```sh
 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude -p "/bb-writ:bb-writ <依頼>" --output-format json < /dev/null
 ```
-
-Claude Code の非対話の実行では、指揮者が終わるまで待って結果を返し、同じ指揮者への追加の依頼はできない。
-
-### Claude Code で入口の子が止まったとき
-
-Claude Code では、入口 `bb-writ` と探索の入口 `unknowns` は、Opus で動く別の子として立つ（Fable は、審査役や最も難しい依頼の書く子など、launcher が立てる子の席で使う）。その子がモデルのエラー（利用枠が尽きた、使えないモデルなど）で終わると、依頼は進まない。そのときは、入口の代わりに本体（進め方の全文を持つスキル）を、次のとおりに名前で呼ぶ。
-
-- 入口 `bb-writ` の代わり：`/bb-writ:conduct <依頼>`
-- 探索の入口 `unknowns` の代わり：`/bb-writ:explore <題>`
-
-本体は、入口と違って、別の子として立たない。呼んだセッションが、そのセッションのモデルと effort で進める。`conduct` を呼んだセッションは、指揮者になる。返事と追加の依頼は、そのセッションの入力欄に打つ。混雑や通信など一時的なエラーなら、本体を呼ばずに、入口を呼び直す。どちらの依頼にも、前の指揮者が失敗で止まったことを書く（続きのセッションが、止まった指揮者の担当を `--holder-stopped` で引き取る根拠になる）。
-
-入口 `bb-writ` の指揮者が失敗して終わると、親のセッションが、失敗したことと次の手を伝えて止まる。案内の hook（`scripts/conductor_hint.py`）と入口の説明が、親にそう求める。ただし、従うかは親のモデルしだい。親が依頼を自分で進め始めたら、止めて、次の手を自分で打つ。親が進めた分には、作業場所の確保も検証も掛からない。探索の入口 `unknowns` の子の失敗は、hook が見分けない。`unknowns` の説明が、本体を名前で呼ぶよう伝えることを親に求める。非対話の実行（`claude -p`）では、エラーの文が結果として返るだけで、仕事は進まない。
-
-bb-writ が立てる子が Fable を使えないときの動きは、[`delegate`](skills/delegate/SKILL.md) の「モデルと effort」に、確かめた範囲は[専用ログインの細部](docs/dedicated-login.md#子が-fable-を使えないとき)にある。
 
 ## 並行して開発する
 
@@ -180,13 +163,15 @@ Claude Code では、変更を書く依頼の成果物を、入口（指揮者�
 
 検証役・審査役・確かめ役・返す前の判定の子の 4 つを、この README ではまとめて「判定を任せる子」と呼ぶ。4 つとも読み取り専用で立つ。
 
-- 入口の本体：`conduct`（進め方の全文。入口が呼ぶ。自分で名前を打って呼ぶのは、Claude Code で、入口の子がモデルのエラーで止まったときだけ。[Claude Code で入口の子が止まったとき](#claude-code-で入口の子が止まったとき)）。
+bb-writ が立てる子が Fable を使えないときの動きは、[`delegate`](skills/delegate/SKILL.md) の「モデルと effort」に、確かめた範囲は[専用ログインの細部](docs/dedicated-login.md#子が-fable-を使えないとき)にある。
+
+- 入口の本体：`conduct`（進め方の全文。入口が呼ぶ）。
 
 - 手引き：`playbook-investigation`（読んで答える）・`playbook-bug`（不具合を直す）・`playbook-feature`（振る舞いを足す・変える）・`playbook-docs-skill`（文書・スキルを直す）・`playbook-verify`（確かめて返す。検証の条件の全文）・`playbook-deliver`（担当・記録・push や PR などの外部操作・PR のレビューへの応え方）・`playbook-parallel`（タスクごとの作業場所の確保・再開・統合・片付け）・`playbook-session-pickup`（続きを引き受ける）・`playbook-pause-safely`（安全に止める）・`playbook-eval`（スキルや設定の変種を同じ依頼で走らせ、目隠しで比べる）。
 - 委任と審査：`delegate`（別系統の CLI の起動）、`interrogate`（2 系統の審査役）。
 - 検証：`create-verification-skill`（対象のリポジトリに検証スキルを作って 1 回通す）、`create-formal-verification-skill`（順序・途中の死・再開の約束を全部の順序で確かめる検査を作る。pstack の同名のスキルの考え方から書き直した）、`create-property-test-skill`（入力の形・文字コード・大きさの約束を、揺れの一覧を組み合わせた多数の入力で確かめるプロパティテストを作る）。
 - 学び：`reflect`（振り返って行き先へ送る）、`correct`（繰り返す誤りを起こせなくする）。
-- 探索：`unknowns`（実装前に、盲点の洗い出しや案の比較をする）。入口 `bb-writ` と同じく、Claude Code では Opus で動く別の子として立ち、進め方の全文は本体 `explore` にある。使い方は[スキルの使い方](docs/skills.md)の「3. unknowns（実装の前の探索）」にある。
+- 探索：`unknowns`（実装前に、盲点の洗い出しや案の比較をする）。進め方の全文は本体 `explore` にある。使い方は[スキルの使い方](docs/skills.md)の「3. unknowns（実装の前の探索）」にある。
 - 原則：1 本ずつ別のスキル `principle-*`（18 本）。本体の「原則の索引」から、仕事の局面に当たるものだけを呼ぶ。
 - 守りの hook（Claude Code。`scripts/push_guard.py`）：入口 `bb-writ` か本体 `conduct` を呼んだセッション（入口が立てた指揮者とその子孫を含み、指揮者が launcher で立てる子は含まない）で、関門（push・PR の前の照合。`work.py op run`）を通さない普段の書き方の `git push`・`gh pr create`・`gh pr merge`・`gh release create` を拒否する。探索の入口 `unknowns` だけを呼んだセッションは、対象でない。範囲と止めない書き方は `scripts/push_guard.py` の docstring にある。Codex と Grok Build では何も止めない（関門を通さずに外へ出さないことは、入口のスキルの文が求める）。
 
@@ -305,7 +290,7 @@ git config --global includeIf.gitdir:~/work/.path ~/.gitconfig-work
 この節は、bb-writ 自体を直す人向け。
 
 - 手元の作業ツリーを Claude Code で試すには、配布版の代わりに `claude plugin marketplace add <このリポジトリのパス>` で登録する。作業ツリーへの編集は、次のセッションか `/reload-plugins` で反映する。
-- 置き場：スキルは `skills/<名前>/SKILL.md`（上の一覧と同じ名前）。入口が Claude Code で fork する指揮者のエージェント定義は `agents/conductor.md`。補助スクリプトは `scripts/launch.py`（別系統の CLI の起動と報告の検査）と `scripts/work.py`（担当の貸し出しと外部操作の記録）で、標準ライブラリだけを使う。
+- 置き場：スキルは `skills/<名前>/SKILL.md`（上の一覧と同じ名前）。補助スクリプトは `scripts/launch.py`（別系統の CLI の起動と報告の検査）と `scripts/work.py`（担当の貸し出しと外部操作の記録）で、標準ライブラリだけを使う。
 - 必要な内容は、すべて SKILL.md の本文に入れる。プラグイン内の別ファイルを読ませると、Claude Code が承認を求めるため。
 - 並行開発の仕組み（作業場所の分離・再開・統合・片付け）を変えたときは、このリポジトリの検証スキル `verify-parallel`（`.agents/skills/verify-parallel/`。Claude Code は `.claude/skills/` の symlink から読む）で、実際の CLI を使って確かめる。配布物（`skills/`）には含めない。
 - テスト：`python3 -B tests/run.py`（テストごとに別のプロセスで並べて回す。順に回すなら `python3 -B -m unittest discover -s tests -t .`）。入力の形のプロパティテスト（`tests/test_properties.py`）は Hypothesis を使い、無ければ飛ばす。入れるときは `pip install -r tests/requirements.txt`（テストだけの依存）。

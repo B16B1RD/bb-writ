@@ -71,76 +71,21 @@ class TestSkills(unittest.TestCase):
         missing = sorted(p.parent.name for p in (ROOT / "skills").glob("*/SKILL.md") if f"`{p.parent.name}`" not in guide)
         self.assertEqual(missing, [], "docs/skills.md に載っていないスキル。「どれを自分で呼ぶか」の表か「入口が中で使うスキル」の節に足す")
 
-    def test_the_entry_forks_and_hands_over_to_the_body(self):
-        """入口は、Claude Code では fork した子（指揮者）として、frontmatter の model と effort で動く（effort を書かないと、
-        利用者の設定の effort で動いた。#96。利用者の環境変数 CLAUDE_CODE_EFFORT_LEVEL は frontmatter より強いと公式の文書にある）。frontmatter の model だけだと
-        そのターンしか効かず、次の入力でセッションのモデルに戻った（2026-11-19 の実測）。進め方は本体 `conduct` にあり、入口はそれを呼ぶ。
-        本体は fork しない（本体が fork すると、指揮者の中にもう 1 人の指揮者が立つ）。
-        確かめるのは、入口の frontmatter の 3 行（effort は 1 回だけ）、入口の本文の最初の段落の「最初に、」で始まる文が本体の名前を挙げること、
-        本体の frontmatter にその 3 つのキーが無いことだけ（fork した子が実際にそのモデルと effort で動くかは、実物の CLI で確かめる。
-        本体の文が残っているかも見ない。指揮者が途中で読み込むほかのスキルに effort が入る形も見ない）。"""
-        # 探索の入口 unknowns と本体 explore も同じ形（#58。frontmatter の model だけでは、2 ターン目からセッションのモデルで動いた）
+    def test_the_entry_runs_in_the_calling_session_and_hands_over_to_the_body(self):
+        """入口は、呼んだセッションの中で、そのセッションのモデルと effort で動き、進め方の全文を持つ本体を読む。
+        Claude Code は、frontmatter の context: fork で入口を別の子として動かし、model・effort・agent でその子のモデル・effort・
+        エージェント定義を決める。入口と本体の frontmatter にその 4 つの鍵が無いことと、入口の本文の最初の段落の「最初に、」で始まる文が
+        本体の名前を挙げることだけを見る（読んだモデルが本体を読むかは、実物の CLI で確かめる）。"""
         for entry, body in (("bb-writ", "conduct"), ("unknowns", "explore")):
             with self.subTest(entry=entry):
+                for name in (entry, body):
+                    keys = set(frontmatter(ROOT / "skills" / name / "SKILL.md"))
+                    self.assertEqual(keys & {"context", "model", "effort", "agent"}, set(), name)
                 text = (ROOT / "skills" / entry / "SKILL.md").read_text(encoding="utf-8")
-                head = text.split("---", 2)[1]
-                self.assertIn("\ncontext: fork\n", head)
-                self.assertIn("\nmodel: opus\n", head)  # Fable の指揮者は呼び出しのたびに約 200k を読み直し、週の枠を 1 日で半分使った。Fable は審査役などの席で使う
-                # effort を書かないと、指揮者は利用者の設定の effort で動いた（#96）。値は、Fable の指揮者で比べて決めた medium（Opus の指揮者では測っていない）。
-                # 同じ鍵の 2 回書きは後ろが勝ちうるので、1 つだけであることも見る
-                self.assertEqual(re.findall(r"^effort:\s*(\S+)\s*$", head, re.M), ["medium"])
                 paragraphs = [p for p in skill_body(self, text, entry).split("\n\n") if p.strip() and not p.lstrip().startswith("#")]
                 first = [s for s in paragraphs[0].split("。") if s.startswith("最初に、")]  # 最初に読む先を言う文（書き換えたら、ここの目印も直す）
                 self.assertEqual(len(first), 1, paragraphs[0][:80])
                 self.assertIn(f"`bb-writ:{body}`", first[0])
-                body_head = (ROOT / "skills" / body / "SKILL.md").read_text(encoding="utf-8").split("---", 2)[1]
-                self.assertNotIn("\ncontext:", body_head)
-                self.assertNotIn("\nmodel:", body_head)
-                self.assertNotIn("\neffort:", body_head)  # 指揮者が本体を読み込んだときに effort が置き換わりうる
-
-    def test_the_entry_conductor_definition_resolves_and_bounds_the_context(self):
-        """入口の指揮者は、入口の frontmatter の agent が指すエージェント定義で動き、その autoCompactWindow で要約される（#93）。
-        Claude Code は、agent の名前に当たる定義が無いと、黙って組み込みの general-purpose で動き、要約の窓も効かない
-        （接頭辞の無い名前で、文脈が要約されずに伸びた。2.1.332 の試作）。定義の frontmatter の鍵が増えると、指揮者の道具・
-        モデルを定義が決めてしまう（tools: Read で conduct を呼べなくなる）。確かめるのは、名前が `bb-writ:<定義の name>` で、
-        その name の定義が agents/ に 1 つ在り、鍵がちょうど name・description・autoCompactWindow で、窓が Claude Code の下限
-        100000 以上、400000 以下（#86 の指揮者の文脈 543k より十分小さい）ことだけ（要約が実際に起きるかは、実物の CLI で確かめる）。"""
-        plugin, _, name = frontmatter(ROOT / "skills" / "bb-writ" / "SKILL.md")["agent"].partition(":")
-        self.assertEqual(plugin, "bb-writ")
-        [definition] = [p for p in sorted((ROOT / "agents").glob("*.md")) if frontmatter(p).get("name") == name]
-        keys = frontmatter(definition)
-        self.assertEqual(set(keys), {"name", "description", "autoCompactWindow"})
-        head = definition.read_text(encoding="utf-8").split("---", 2)[1]
-        self.assertEqual(len([line for line in head.splitlines() if ":" in line and not line.startswith((" ", "\t"))]), 3, head)  # 同じ鍵を 2 回書かない
-        # 200k のような書き方は 200 と読まれる（公式の文書）。300_000 や引用符で包んだ値を CLI が数として受けるかは確かめていないので、
-        # 引用符を外す前の行で、数字だけを通す
-        [raw] = re.findall(r"^autoCompactWindow:\s*(\S+)\s*$", head, re.M)
-        self.assertRegex(raw, r"^\d+$")
-        window = int(raw)
-        self.assertGreaterEqual(window, 100000)
-        self.assertLessEqual(window, 400000)
-
-    def test_the_conductor_definition_repeats_the_entry_rules_that_must_survive_compaction(self):
-        """要約の後、fork の最初のメッセージ（入口の本文）は戻らず、呼び直すのは本体の conduct だけ。定義の本文は指揮者の
-        システムプロンプトで要約されないので、入口の「Claude Code では次のとおりにする」の決まりを、同じ文で持つ（#93 の審査）。
-        確かめるのは、入口のその節の箇条が定義の本文にそのまま在ることと、定義の本文が conduct の呼び直し・直接立てられたときに止まる
-        条件・要約に依頼と伝言の原文を残すことを言う文を持つことだけ（従うかは実物の CLI で確かめる）。"""
-        entry = (ROOT / "skills" / "bb-writ" / "SKILL.md").read_text(encoding="utf-8")
-        lead = "そのため、Claude Code では次のとおりにする。\n\n"
-        self.assertEqual(entry.count(lead), 1)
-        rules = entry[entry.index(lead) + len(lead):].strip()
-        self.assertTrue(rules.startswith("- "), rules[:40])
-        # 要約で依頼がまるごと落ちたときに頼る決まり（AGENTS.md の入口の項）。写しをそろえるだけだと、両方から消しても通る
-        self.assertIn("依頼が届いていなければ（何を頼まれたかが分からなければ）、進めずに、依頼の全文を求めて止まる。", rules)
-        name = frontmatter(ROOT / "skills" / "bb-writ" / "SKILL.md")["agent"].partition(":")[2]
-        [definition] = [p for p in sorted((ROOT / "agents").glob("*.md")) if frontmatter(p).get("name") == name]
-        body = skill_body(self, definition.read_text(encoding="utf-8"), definition.name)
-        self.assertIn(rules, body)
-        self.assertIn("`bb-writ:conduct` を Skill ツールで呼び直して", body)
-        # 定義だけが持つ 2 つ: 直接立てられたら止まる。要約に依頼と伝言の原文を残す（要約役が従わず落とすこともあり、
-        # 依頼がまるごと落ちたときは、写した決まりの「依頼が届いていなければ止まる」に頼る〔止まる場面は実物で確かめていない〕。一部だけの落ちは見分けない）
-        self.assertIn("Agent ツールの依頼として始まったとき（会話のどこにも入口の本文が無く、会話の最初が要約でもない）は、何もせずに", body)
-        self.assertIn("利用者の依頼の原文（入口に渡された引数と、伝言で届いた利用者の入力）と、作業の記録（note.md）の道筋を、要約に一字も変えずに残す", body)
 
     def test_entry_keeps_what_to_ask_and_review_rules_within_the_compaction_head(self):
         """Claude Code は要約の後、呼んだスキルを先頭 5,000 トークンまで戻す（合計の枠を超えた古いものは落ちる）。
@@ -180,7 +125,7 @@ class TestSkills(unittest.TestCase):
         呼び直しの文を置く。単独でも呼ばれる delegate・interrogate は、入口から始めた仕事に限る。
         playbook-pause-safely・playbook-eval・reflect・correct・unknowns・原則・検証スキルには置いていない。
         呼び直すのは本体 `bb-writ:conduct`。入口 `bb-writ:bb-writ` を呼び直させる前のバージョンの文と、「`bb-writ:bb-writ` を呼び直…」の
-        言い回しは、どのスキルにも残さない（Claude Code では、入口を呼ぶたびに fork した指揮者がもう 1 人立つ）。見るのはこの 3 つの
+        言い回しは、どのスキルにも残さない（入口は本体を読ませるだけ）。見るのはこの 3 つの
         文字列だけで、別の言い回しで入口を呼び直させる文は見ない。目印の文を書き換えたら、ここの目印も直す。"""
         plain = "会話が要約された後は、入口の本体 `bb-writ:conduct` を呼び直して全文を読み直す"
         scoped = "入口 `bb-writ` から始めた仕事で会話が要約された後は、入口の本体 `bb-writ:conduct` を呼び直して全文を読み直す"

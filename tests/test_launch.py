@@ -2069,7 +2069,7 @@ class TestLaunch(unittest.TestCase):
                                                    {"tool": "Read", "skill": None}])  # スキル名は道具が Skill のときだけ
 
     def test_live_parallel_check_wants_the_body_then_the_feature_playbook_first(self):
-        # 台本は CI で動かないので、入口を fork する入口と本体に分けた後も、最初の呼び出しを feature 手引きと求めたまま落ちていた（#86）。
+        # 台本は CI で動かないので、入口を薄い入口と本体に分けた後も、最初の呼び出しを feature 手引きと求めたまま落ちていた（#86）。
         # 本体は最初のツール呼び出しで手引きを呼ぶので、最初の 2 つの順を見る（列のどこかに在る、には緩めない）。
         # 見ない範囲は上のテストと同じ（台本の main() がこの関数を呼ぶことは見ない）
         live = self.load_parallel_live()
@@ -9281,7 +9281,7 @@ class TestWait(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 15)
 
     def test_the_default_wait_is_long_only_when_the_claude_code_session_is_attended(self):
-        # 対話の Claude Code のセッションの Bash では CLAUDE_CODE_SESSION_ATTENDED が 1（本体でも fork した子でも）、claude -p の子では 0。
+        # 対話の Claude Code のセッションの Bash では CLAUDE_CODE_SESSION_ATTENDED が 1、claude -p の子では 0。
         # 対話では前景の --wait が 180 秒で背景に回り、指揮者は待ちの終わりの知らせで起こし直されるので、長く待って空振りを無くす（#116）。
         # 非対話では起こし直されないので、前景の上限の内の 170 秒のまま。ちょうど "1" のときだけ長くする（ほかの値を対話と見なさない）。
         default = load_launch().default_wait_seconds
@@ -9390,8 +9390,8 @@ class TestWait(unittest.TestCase):
             self.assertTrue(phrase in text, f"{name} が、対話のセッションの --wait の上限 {limit} 秒を「{phrase}」の形で言わない")
 
     def test_the_default_wait_fits_in_the_foreground_limit_of_a_background_subagent(self):
-        # 指揮者（対話のセッションでは背景の subagent）の前景の Bash は、timeout に 180 秒より長い値を渡しても 180 秒で背景に回り
-        # （止まらず、背景のタスクになる）、約 9 分の --wait は 1 回で終わらなかった（#101）。公式の文書
+        # 前景の Bash は timeout を過ぎると背景に回り（止まらず、背景のタスクになる）、対話のセッションの背景の subagent（Agent の子）では
+        # timeout に 180 秒より長い値を渡しても 180 秒で回る。約 9 分の --wait は 1 回で終わらなかった（#101）。公式の文書
         # （https://code.claude.com/docs/en/tools-reference の「Foreground commands that move to the background」）:
         # "In an interactive session, a background subagent's command can move after 3 minutes, before its timeout."
         # 余裕の 5 秒は、python の起動と、上限に来てから結果の 1 行を返すまでの分。
@@ -9436,8 +9436,7 @@ class TestWait(unittest.TestCase):
                                 f"skills/{name}/SKILL.md が Bash の timeout に {limit * 1000}（前景の上限 {limit} 秒）を渡すと「{phrase}」の形で言わない")
 
     def test_explore_waits_as_conduct_says(self):
-        # 探索の本体 explore も、入口の本体 conduct と同じく fork した子として動き、Agent の子を待つ間に返答を終えると、子の終わりの
-        # 知らせが呼んだセッションに届く。explore には Agent の子の待ち方が無かった（#103）。同じ文を 2 か所に持つので、次の 2 つの範囲を
+        # 探索の本体 explore も、入口の本体 conduct と同じく Agent の子を立てて待つ。explore には Agent の子の待ち方が無かった（#103）。同じ文を 2 か所に持つので、次の 2 つの範囲を
         # conduct から切り出し、explore に同じ文字列が在ることを見る。範囲は、始まりの目印（各ファイルに 1 回だけ在る）から、その後の
         # 最初の終わりの目印まで（終わりの目印は、範囲の外にも同じ決まり文句が在ってよい）。
         # - 指揮者が Agent の子を待つ文: 「`Agent` の子を待つ間は、返答を終えない」から「待つループを自分で書かない。」まで。
@@ -9503,11 +9502,6 @@ class TestWait(unittest.TestCase):
             self.assertTrue(phrase in bullets[0], f"skills/delegate/SKILL.md の「`--wait` の結果の読み方」の箇条が「{phrase}」と言わない")
         own = "`--seconds` を渡さずに既定のまま呼び、`run_in_background` を自分では付けない"
         self.assertTrue(own in text, f"skills/delegate/SKILL.md が、指揮者は --wait に「{own}」と言わない")
-        # 起こし直された指揮者に Claude Code が報告を渡す道具を案内すると、文だけの返答は呼んだセッションに届かない。入口の決まり
-        # 「文で書いて止まる」の 3 か所（入口・指揮者の定義・探索の入口）が、案内された道具で渡すことを同じ文で言うことを見る。
-        handback = "Claude Code が、最後の報告を渡す道具（2.1.333 では `SubagentHandback`）を案内したら、その文の全部をその道具で渡す"
-        for path in ("skills/bb-writ/SKILL.md", "agents/conductor.md", "skills/unknowns/SKILL.md"):
-            self.assertTrue(handback in (ROOT / path).read_text(encoding="utf-8"), f"{path} が「{handback}」と言わない")
 
     def test_the_conductors_agent_children_run_on_one_model_in_every_skill(self):
         # 指揮者が立てる Agent の子の段は delegate の「モデルと effort」が決め、conduct・explore はその値を書いて delegate を指す。
