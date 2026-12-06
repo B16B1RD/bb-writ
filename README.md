@@ -36,9 +36,9 @@ codex plugin marketplace add B16B1RD/bb-writ
 codex plugin add bb-writ@bb-writ
 ```
 
-入れた後に Codex を起動すると、「Hooks need review」の画面が出て、bb-writ の hook 2 つの信頼を求められる。「Review hooks」で開くと、どちらも Source が `Plugin - bb-writ@bb-writ` で、Command が `scripts/push_guard.py`（守りの hook）と `scripts/conductor_hint.py`（案内の hook）を動かす。
+入れた後に Codex を起動すると、「Hooks need review」の画面が出て、bb-writ の hook の信頼を求められる。「Review hooks」で開くと、Source が `Plugin - bb-writ@bb-writ` で、Command が `scripts/push_guard.py`（守りの hook）を動かす。
 
-Codex は信頼した hook を動かす。ただし 2 つとも入口を呼んだかを Claude Code の会話記録の形で見るので、Codex のセッションでは何も止めず、案内も足さない（下の「仕組みと含まれるスキル」）。そのため「Trust all and continue」と「Continue without trusting」のどちらを選んでも、bb-writ の動きは変わらない。
+Codex は信頼した hook を動かす。ただし、入口を呼んだかを Claude Code の会話記録の形で見るので、Codex のセッションでは何も止めない（下の「仕組みと含まれるスキル」）。そのため「Trust all and continue」と「Continue without trusting」のどちらを選んでも、bb-writ の動きは変わらない。
 
 ### Grok Build
 
@@ -188,9 +188,7 @@ Claude Code では、変更を書く依頼の成果物を、入口（指揮者�
 - 学び：`reflect`（振り返って行き先へ送る）、`correct`（繰り返す誤りを起こせなくする）。
 - 探索：`unknowns`（実装前に、盲点の洗い出しや案の比較をする）。入口 `bb-writ` と同じく、Claude Code では Opus で動く別の子として立ち、進め方の全文は本体 `explore` にある。使い方は[スキルの使い方](docs/skills.md)の「3. unknowns（実装の前の探索）」にある。
 - 原則：1 本ずつ別のスキル `principle-*`（18 本）。本体の「原則の索引」から、仕事の局面に当たるものだけを呼ぶ。
-- hook（Claude Code）：2 つある。Codex と Grok Build では、守りの hook は何も止めない（関門（push・PR の前の照合。`work.py op run`）を通さずに外へ出さないことは、入口のスキルの文が求める）。案内の hook は案内を足さない（この 2 つの CLI では入口が呼んだセッションの中で動くので、案内が要らない）。
-  - 守りの hook：入口 `bb-writ` か本体 `conduct` を呼んだセッション（入口が立てた指揮者とその子孫を含み、指揮者が launcher で立てる子は含まない）で、関門を通さない普段の書き方の `git push`・`gh pr create`・`gh pr merge`・`gh release create` を拒否する。探索の入口 `unknowns` だけを呼んだセッションは、対象でない。範囲と止めない書き方は `scripts/push_guard.py` の docstring にある。
-  - 案内の hook（`scripts/conductor_hint.py`）：入口か探索の入口 `unknowns` を呼んだセッションで、子への返事と続きの依頼は、親が自分で進めずに、印を付けた原文で SendMessage で子に渡すよう、親のセッションに案内する。案内だけで入力は止めず、従うかは親のモデルしだい。入口の指揮者が失敗して終わったときの案内は [Claude Code で入口の子が止まったとき](#claude-code-で入口の子が止まったとき)にあり、詳しくは [`delegate`](skills/delegate/SKILL.md) の「指揮者への返事（案内の hook）」にある。
+- 守りの hook（Claude Code。`scripts/push_guard.py`）：入口 `bb-writ` か本体 `conduct` を呼んだセッション（入口が立てた指揮者とその子孫を含み、指揮者が launcher で立てる子は含まない）で、関門（push・PR の前の照合。`work.py op run`）を通さない普段の書き方の `git push`・`gh pr create`・`gh pr merge`・`gh release create` を拒否する。探索の入口 `unknowns` だけを呼んだセッションは、対象でない。範囲と止めない書き方は `scripts/push_guard.py` の docstring にある。Codex と Grok Build では何も止めない（関門を通さずに外へ出さないことは、入口のスキルの文が求める）。
 
 ## 任意機能の準備
 
