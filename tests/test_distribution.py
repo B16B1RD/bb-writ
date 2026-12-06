@@ -65,6 +65,12 @@ class TestSkills(unittest.TestCase):
             self.assertNotIn("references/", text, p)
             self.assertNotIn("playbooks/", text, p)
 
+    def test_the_skills_guide_names_every_skill(self):
+        """docs/skills.md は、skills/ のスキルを 1 本ずつ名前で挙げる（足したスキルを載せないまま commit したことが 3 回あり、長いものは 6 日載らなかった）。"""
+        guide = (ROOT / "docs" / "skills.md").read_text(encoding="utf-8")
+        missing = sorted(p.parent.name for p in (ROOT / "skills").glob("*/SKILL.md") if f"`{p.parent.name}`" not in guide)
+        self.assertEqual(missing, [], "docs/skills.md に載っていないスキル。「どれを自分で呼ぶか」の表か「入口が中で使うスキル」の節に足す")
+
     def test_the_entry_forks_and_hands_over_to_the_body(self):
         """入口は、Claude Code では fork した子（指揮者）として、frontmatter の model と effort で動く（effort を書かないと、
         利用者の設定の effort で動いた。#96。利用者の環境変数 CLAUDE_CODE_EFFORT_LEVEL は frontmatter より強いと公式の文書にある）。frontmatter の model だけだと
