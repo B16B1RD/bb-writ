@@ -68,7 +68,7 @@ from work import claude_staging_only, MAX_LEASE_MIN  # noqa: E402
 # 最も難しい依頼（設計、大きな移行・リファクタリング、長い無人実行）を任せる書く子（--hardest）は最上段。
 # Haiku は報告の形を守れないことが多いので入れない。Claude の審査役は Opus high（Fable medium は欠陥のある変更 3 つを各 2 回審査させて Opus high より多くを挙げたが、
 # 周ごとに文の指摘を出し続け、利用者の Fable の週の枠を使い切った。2026-11）。
-# 監査役は Opus high（Opus medium は見落とした）。Claude の書く子は Opus high（指揮者は fork した子で、成果物は書く子が書く）。
+# 監査役は Opus high（Opus medium は見落とした）。Claude の書く子は Opus high。
 CHOICES = {
     "audit": {"claude": ("opus", "high"), "codex": ("gpt-6-sol", "medium"), "grok": ("grok-4.7", "medium")},
     "interrogate": {"claude": ("opus", "high"), "codex": ("gpt-6-sol", "medium"), "grok": ("grok-4.7", "medium")},
@@ -93,7 +93,7 @@ execution.completed は、この依頼で対象のテスト・検査を最後ま
 """
 LINUX = sys.platform.startswith("linux")  # 子の CLI が切り離した子孫を止めるのは Linux だけ（PR_SET_CHILD_SUBREAPER。macOS には無い）
 # Claude Code の子に渡す依頼文の先頭に置く 1 行。依頼文の先頭が「/名前 …」だと、claude -p はスラッシュの呼び出しとして扱い、
-# 入口なら子の中で fork した指揮者が立った（設定の拒否は Skill ツールにしか効かない。2026-11-20、2.1.328、読み取り専用の子で確かめた）
+# 入口なら子の中で入口が動いた（設定の拒否は Skill ツールにしか効かない。2026-11-20、2.1.328、読み取り専用の子で確かめた）
 CLAUDE_PROMPT_HEAD = "bb-writ の launcher が渡す依頼文（この行の下の全文が依頼）:\n\n"
 # 書く子にだけ足す（どのホストにも、続きにも）。担当は launcher が取って返す（take_lease）
 WRITE_CONTRACT = ("この作業場所の担当は launcher が持っている。`work.py` の `claim`・`release`・`renew` を自分で呼ばない"
@@ -1339,8 +1339,8 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
                 if inside:
                     return [], env, (f"{name}（{value}）が指す {place} が、書く子に読ませる場所 {inside[0]} そのものかそれを含むので、"
                                      f"拒否に入り、子がそれを読めない。{name} を対象・作業の記録・Git のディレクトリの外にする")
-            # 入口 bb-writ:bb-writ は、呼ぶたびに fork した指揮者（frontmatter の model）を立てる。子が呼ぶと、子の中に
-            # もう 1 人の指揮者が立つので拒む（本体 bb-writ:conduct とほかのスキルは呼べる。読み取り専用の子も同じ）
+            # 入口 bb-writ:bb-writ は、呼んだセッションに指揮者として依頼を進めさせる。子が呼ぶと、子の中で指揮が始まるので拒む
+            # （本体 bb-writ:conduct とほかのスキルは呼べる。監査役は入口の名前を渡されて本文を読みに行く。読み取り専用の子も同じ）
             settings = {"permissions": {"deny": ["Skill(bb-writ:bb-writ)"]},
                         "sandbox": {"enabled": True, "allowUnsandboxedCommands": False, "failIfUnavailable": True,
                                     "network": {"allowedDomains": ["*"]}, "filesystem": secret_reads(cfg, needed, env), "credentials": secret_env(env)}}
@@ -2235,7 +2235,7 @@ WAIT_SECONDS_ATTENDED, WAIT_SECONDS_UNATTENDED = 1800, 170
 
 def default_wait_seconds(env) -> int:
     """--seconds を渡さない --wait の上限の秒。環境（写像）の CLAUDE_CODE_SESSION_ATTENDED がちょうど "1"（対話の Claude Code の
-    セッションの Bash。本体でも fork した子でも）なら 1800、ほか（無い・"0"・空・空白つき・ほかの値）は 170。
+    セッションの Bash）なら 1800、ほか（無い・"0"・空・空白つき・ほかの値）は 170。
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS が立っていれば（空・0・false・no・off 以外。大文字小文字は区別しない）、前景の呼び出しが
     背景に回らないので 170。理由は wait_main の docstring。"""
     if env.get(WAIT_NO_BACKGROUND_VARIABLE, "").lower() not in ("", "0", "false", "no", "off"):

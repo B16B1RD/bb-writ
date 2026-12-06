@@ -23,7 +23,7 @@ launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launcher)
 
 
-# 書くセッションの最初の 2 つのツール呼び出し。入口は fork した指揮者に本体を呼ばせ、本体は最初のツール呼び出しで手引きを 1 本呼ばせる
+# 書くセッションの最初の 2 つのツール呼び出し。入口は本体を呼ばせ、本体は最初のツール呼び出しで手引きを 1 本呼ばせる
 # 台本の依頼（ファイルを 1 つ作る）は新しい振る舞いの依頼なので、本体の手引きの表では feature 手引き
 START = [{'tool': 'Skill', 'skill': 'bb-writ:conduct'}, {'tool': 'Skill', 'skill': 'bb-writ:playbook-feature'}]
 
@@ -133,7 +133,6 @@ work.py は {ROOT}/scripts/work.py。元の checkout は {repo}。
         else:
             prompt = instructions
         # launcher の main が起動の前に決める値も渡す（command が読む。Claude Code の session は起動の前に決める）
-        # sonnet は起動する Claude Code のセッションのモデルで、作業は入口が fork した指揮者が、入口の frontmatter の model のモデルで行う
         a = SimpleNamespace(host=host, write=True, cwd=repo,
                             model='sonnet' if host == 'claude' else 'gpt-6-sol', effort='medium',
                             resume=None, session=str(uuid.uuid4()) if host == 'claude' else None)

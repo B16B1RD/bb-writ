@@ -73,7 +73,7 @@ class TestSkills(unittest.TestCase):
 
     def test_the_entry_runs_in_the_calling_session_and_hands_over_to_the_body(self):
         """入口は、呼んだセッションの中で、そのセッションのモデルと effort で動き、進め方の全文を持つ本体を読む。
-        Claude Code は、frontmatter の context: fork で入口を別の子として動かし、model・effort・agent でその子のモデル・effort・
+        Claude Code は、frontmatter の context を fork にすると入口を別の子として動かし、model・effort・agent でその子のモデル・effort・
         エージェント定義を決める。入口と本体の frontmatter にその 4 つの鍵が無いことと、入口の本文の最初の段落の「最初に、」で始まる文が
         本体の名前を挙げることだけを見る（読んだモデルが本体を読むかは、実物の CLI で確かめる）。"""
         for entry, body in (("bb-writ", "conduct"), ("unknowns", "explore")):

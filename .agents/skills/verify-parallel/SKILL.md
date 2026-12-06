@@ -7,7 +7,7 @@ description: bb-writ の worktree 分離、再開、直列統合、片付けを�
 
 ## 準備
 
-リポジトリのルートで実行する。Python 3.9 以上、Git、Claude Code、Codex、dotenvx と bb-writ 専用の両 CLI のログインが必要。普段のログインをコピーしない。`tests/verify_parallel_live.py` は専用ログインで Claude Code 2 セッション、続いて Claude Code と Codex を同時起動する。Claude Code のセッションは `sonnet`・effort `medium` で起動するが、依頼文が入口のスラッシュコマンドなので、作業は入口が fork した指揮者が、入口の frontmatter の `model` のモデルで行う（結果の `model_effective` に出るのは、そのモデル）。Codex のセッションは `gpt-6-sol`・effort `medium`。外部モデルに送るのはこのプラグインと生成したテスト用ファイル。GitHub には送らない。
+リポジトリのルートで実行する。Python 3.9 以上、Git、Claude Code、Codex、dotenvx と bb-writ 専用の両 CLI のログインが必要。普段のログインをコピーしない。`tests/verify_parallel_live.py` は専用ログインで Claude Code 2 セッション、続いて Claude Code と Codex を同時起動する。Claude Code のセッションは `sonnet`・effort `medium` で起動する。Codex のセッションは `gpt-6-sol`・effort `medium`。外部モデルに送るのはこのプラグインと生成したテスト用ファイル。GitHub には送らない。
 
 証拠の置き場は担当の `note.evidence_dir` の下で、毎回新しい名前にする。テスト用 Git リポジトリもそこに作る。正式な開発 checkout としてその場所でのみテスト用 commit を作り、`/tmp` のコピーでは commit しない。利用者の checkout は編集しない。
 
