@@ -4,6 +4,22 @@ bb-writ を使う人に向けて、バージョンごとに変わったことを
 
 commit ごとの細かい変更は、各バージョンの末尾の「commit の一覧」（前のバージョンのタグとの比較）で見られる。
 
+## 0.49.0 - 2026-12-07
+
+### 変えたこと
+
+- Google Antigravity CLI（`agy`）で bb-writ を使えるようにした。`agy plugin install https://github.com/B16B1RD/bb-writ` で入れ、`/bb-writ <依頼>` で入口を呼ぶ。更新は同じ `install` をもう一度実行する。
+- Antigravity CLI は `--add-dir ~/.local/state/bb-writ` を付けて起動する。bb-writ は変更を書く作業場所をこの置き場の下に作る。付けずに非対話（`agy -p`）で起動すると、その作業場所への書き込みが拒否され、入口は直しを書けずに止まった。
+- Antigravity CLI の入口は、Grok Build と同じく書く子を立てず、成果物を自分で書く。判定を任せる子（検証役・審査役・監査役）は、Claude Code・Codex・Grok Build の専用ログインで起動する。
+
+### 守らないこと
+
+- launcher は、Antigravity CLI を子として起動できない。Antigravity CLI のログインの置き場を移す手段と、モデルが外せない読みの拒否が見つかっていないためである。
+- Antigravity CLI は `hooks/hooks.json` を読み込まないので、素の `git push` などを止める守りの hook は働かない。関門を通さずに外へ出さないことは、入口のスキルの文だけが求める。
+- 確かめたのは Antigravity CLI 1.5.25 の Linux（WSL2）だけで、macOS では確かめていない。非対話で、不具合の直しを頼む依頼を 1 件、入口から手元の main への統合まで通した。判定を任せる子は Codex で起動した。対話のセッションでは確かめていない。
+
+commit の一覧：https://github.com/B16B1RD/bb-writ/compare/bb-writ--v0.48.0...bb-writ--v0.49.0
+
 ## 0.48.0 - 2026-12-06
 
 ### 変えたこと
