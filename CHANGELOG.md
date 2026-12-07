@@ -4,6 +4,32 @@ bb-writ を使う人に向けて、バージョンごとに変わったことを
 
 commit ごとの細かい変更は、各バージョンの末尾の「commit の一覧」（前のバージョンのタグとの比較）で見られる。
 
+## 0.50.2 - 2026-12-07
+
+### 直したこと
+
+- Codex の専用ログインに入れた bb-writ の写しが古いとき、marketplace をどこから登録していても、launcher が入れ直してから Codex の子を起動するようにした。
+- これまでは、launcher が自分で入れ直すのは、専用ログインの marketplace の登録が launcher 自身の置き場（手元のディレクトリ）のときだけだった。GitHub から入れた登録や別の checkout の登録では、Codex の子を起動せずに `unavailable` で返し、手で入れ直すコマンドを示して止まった。GitHub から入れた利用者は、bb-writ のリリースのたびに Codex の子の起動を拒まれた。
+- 今は登録が launcher 自身の置き場でなければ、launcher が次の順に実行して、登録を自分の置き場に付け替えてから写しを入れ直す。
+  1. `codex plugin marketplace remove bb-writ`
+  2. `codex plugin marketplace add <launcher の置き場>`
+  3. `codex plugin add bb-writ@bb-writ`
+- 付け替えたときは、委任の記録に `codex_marketplace_moved`（付け替える前と後の登録、各コマンドの終了コード）が残る。GitHub から入れた登録は、手元のディレクトリの登録に置き換わる。利用者が戻す必要は無い。その後の更新でも、launcher は起動のたびに写しを自分の中身と比べ、違えば同じ手順で入れ直す。
+- 次のときは、これまでどおり起動せずに `unavailable` で返し、理由に手で実行するコマンドを示す。
+  - 専用ログインの marketplace の登録を読めない。
+  - launcher の置き場の marketplace の名前が、登録の名前と違う。
+  - 付け替えのコマンドが失敗した。`marketplace add` が失敗したときは登録が外れたままなので、登録し直すコマンドも示す。
+
+### 守らないこと
+
+- 付け替えは Codex CLI の `plugin marketplace` のコマンドに頼っていて、0.174.0 のほかのバージョンでは確かめていない。コマンドの振る舞いが変わると、付け替えか入れ直しが失敗するか、入れ直しても写しが違ったままになる。どちらのときも、launcher は子を起動せずに `unavailable` で返す。0.174.0 では、次の 2 つを確かめた。
+  - 同じ名前の marketplace を別の出所から `marketplace add` すると拒まれる。
+  - `marketplace remove` → `marketplace add` → `plugin add` の順に実行すると、写しが新しい出所の中身に入れ替わり、プラグインの有効の設定は残る。
+- launcher を通した流れも、Codex CLI 0.174.0 で確かめた。一時の置き場に作った専用ログインに GitHub から 0.50.1 を入れ、変更後の launcher で Codex の子を起動した。登録は手元のディレクトリに付け替わり、写しは launcher と同じ中身になった。もう一度起動すると、付け替えも入れ直しも起きなかった。この専用ログインにはトークンを置かなかったので、子は認証で失敗した。
+- 偽の codex を使ったテストでは、登録が GitHub・別のディレクトリ・親のディレクトリ・相対の道筋・symlink の輪・名前の違う項目の 6 つの場合を確かめた。
+
+commit の一覧：https://github.com/B16B1RD/bb-writ/compare/bb-writ--v0.50.1...bb-writ--v0.50.2
+
 ## 0.50.1 - 2026-12-07
 
 ### 直したこと
