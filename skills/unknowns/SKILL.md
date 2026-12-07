@@ -5,4 +5,4 @@ description: 実装前の探索セッションを構造化するスキル。新�
 
 # unknowns（探索の入口）
 
-この探索を進める。最初に、進め方の全文を持つスキル `bb-writ:explore` を読み、その本文に従う（Claude Code では Skill ツールから呼ぶ。Codex・Grok Build では、スキル一覧にある `explore` の SKILL.md を読む）。会話が要約された後に読み直すのも `bb-writ:explore` で、この入口（`bb-writ:unknowns`）は呼び直さない。
+この探索を進める。最初に、進め方の全文を持つスキル `bb-writ:explore` を読み、その本文に従う（Claude Code では Skill ツールから呼ぶ。Codex・Grok Build・Antigravity CLI では、スキル一覧にある `explore` の SKILL.md を読む）。会話が要約された後に読み直すのも `bb-writ:explore` で、この入口（`bb-writ:unknowns`）は呼び直さない。

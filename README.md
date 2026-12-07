@@ -1,6 +1,6 @@
 # bb-writ
 
-bb-writ（読み方：ビービー・リット）は、Claude Code・Codex・Grok Build 向けのスキルのプラグイン。入口のスキルが「直して」「作って」「調べて」といった普通の依頼を受け、リポジトリを読んで実装・修正・調査までやり遂げ、実物で動作を確かめた結果を根拠とともに返す。Issue の書式に整えたり、対象のリポジトリを登録したりする準備は要らない。
+bb-writ（読み方：ビービー・リット）は、Claude Code・Codex・Grok Build・Antigravity CLI 向けのスキルのプラグイン。入口のスキルが「直して」「作って」「調べて」といった普通の依頼を受け、リポジトリを読んで実装・修正・調査までやり遂げ、実物で動作を確かめた結果を根拠とともに返す。Issue の書式に整えたり、対象のリポジトリを登録したりする準備は要らない。
 
 紹介動画（35 秒）。中盤は、実際の Claude Code のセッションで和暦の不具合を直す様子を早送りしたもの。
 
@@ -11,7 +11,7 @@ https://github.com/user-attachments/assets/dd9c669e-0d1e-4645-a631-ea70809b345a
 基本機能に要るもの。基本機能は、手元で調べる・直す・確かめて、手元のブランチに入れるまでの使い方。push・PR まで頼む場合と、`delegate`・`interrogate`・`reflect`・`playbook-eval` を使う場合は、[任意機能の準備](#任意機能の準備)も要る。
 
 - OS：Linux・macOS・WSL2。Windows のネイティブ環境（PowerShell など）は対象外。入口がファイルに書く前に実行する `scripts/work.py` が、Unix にしか無い `fcntl` を使うので動かない。読むだけの使い方も、ネイティブ環境では確かめていない。Windows では、WSL2 の中に CLI を入れて、その中で起動する。
-- CLI：Claude Code・Codex・Grok Build のどれか 1 つ。
+- CLI：Claude Code・Codex・Grok Build・Antigravity CLI（`agy`）のどれか 1 つ。bb-writ は、子（書く子・判定を任せる子）を Antigravity CLI で起動できない。Antigravity CLI の入口は、判定を任せる子を、ほかの CLI の専用ログインで起動する（[任意機能の準備](#任意機能の準備)）。
 - Python：3.9 以上を `python3` で起動できること。標準ライブラリだけを使うので、パッケージは要らない。macOS では、Command Line Tools に付く `python3`（3.9）で足りる。
 - git：2.38 以上（`git --version`）。タスクの作業場所の一覧に 2.36、squash・rebase で統合した後の片付けの確認に 2.38 で入った機能を使う。macOS では、Command Line Tools に付く `git` がこれ以上なら足りる（macOS 15 の Command Line Tools は 2.39.5 と報告されているが、手元では確かめていない）。
 - GitHub CLI（`gh`、ログイン済み）：Issue・PR を名指しして頼むときと、push・PR などの外部操作の前にアカウントと書き込み権限を確かめるときに使う。gh が無いと、名指しした Issue・PR の本文とコメントを読めず、GitHub への外部操作はこの確かめで止まる。Issue・PR を名指しせずに、リポジトリを読む・手元で直すだけなら要らない。
@@ -20,7 +20,7 @@ bb-writ 専用のログイン（専用ログイン）・dotenvx・もう 1 つ�
 
 ## インストール
 
-使う CLI（[Claude Code](https://code.claude.com/docs/en/setup)・[Codex](https://developers.openai.com/codex/cli)・[Grok Build](https://docs.x.ai/build/overview) のどれか）をインストールしてから、その CLI の手順を実行する。
+使う CLI（[Claude Code](https://code.claude.com/docs/en/setup)・[Codex](https://developers.openai.com/codex/cli)・[Grok Build](https://docs.x.ai/build/overview)・[Antigravity CLI](https://antigravity.google/) のどれか）をインストールしてから、その CLI の手順を実行する。
 
 ### Claude Code
 
@@ -50,6 +50,14 @@ grok plugin install B16B1RD/bb-writ --trust
 
 Grok Build は Claude Code のプラグインも読む（Claude 互換の既定の設定）。Claude Code に bb-writ を入れてあれば、Grok Build に入れなくても使える。両方に入れた場合は、Grok Build に入れたほうが使われる。
 
+### Antigravity CLI
+
+```sh
+agy plugin install https://github.com/B16B1RD/bb-writ
+```
+
+Antigravity CLI が読み込むのはスキルだけで、hook は読み込まない（Claude Code 向けの hook は働かない。下の「仕組みと含まれるスキル」）。`agy plugin install` で入れた bb-writ が、空の設定の置き場の `agy plugin list` に出ることと、手元の Antigravity CLI のセッションで入口が `conduct` と手引きの SKILL.md を全文読んで進んだことを確かめた（WSL2 の Ubuntu 24.04、Antigravity CLI 1.5.25、2026-12-07）。
+
 上の 5 つのコマンドで bb-writ が入り、各 CLI のプラグインの一覧に出ることを確かめた（WSL2 の Ubuntu 24.04、Claude Code 2.1.332・Codex 0.172.0・Grok Build 1.0.94、2026-11-26）。確かめでは、CLI ごとに空の設定の置き場を使った。Claude Code の `marketplace add` は、GitHub の SSH の鍵を使えるときは SSH で、使えないときは HTTPS で取得した。macOS と、WSL2 でない Linux では確かめていない。
 
 インストール後は、新しい CLI セッションを開いて使う。
@@ -74,10 +82,16 @@ Codex:
 $bb-writ:bb-writ README を読み、このプロジェクトの使い方を説明して。ファイルは変更しないで。
 ```
 
-Grok Build:
+Grok Build・Antigravity CLI:
 
 ```text
 /bb-writ README を読み、このプロジェクトの使い方を説明して。ファイルは変更しないで。
+```
+
+Antigravity CLI は、`--add-dir ~/.local/state/bb-writ` を付けて起動する。bb-writ は、変更を書く作業場所（タスクの worktree）をこの置き場の下に作る。非対話（`agy -p`）で付けずに起動すると、その作業場所への書き込みが拒否され、入口は直しを書けないまま止まった（Antigravity CLI 1.5.25、2026-12-07）。
+
+```sh
+agy --add-dir ~/.local/state/bb-writ
 ```
 
 Claude Code は、普通の依頼文だけでは入口を使わない。入口の名前を付けずに使わせるには、作業するリポジトリの `CLAUDE.md` に「技術的な仕事は、まず bb-writ:bb-writ スキルを使って始める」と書く。Codex と Grok Build は、入口の名前を付けない普通の依頼でも入口を最初に読んだ（テストでの観測）。どの CLI でも hook の設定は要らない。
@@ -140,6 +154,16 @@ grok plugin install <ディレクトリ> --trust
 
 更新後は、新しい Grok Build セッションを開く。
 
+### Antigravity CLI
+
+入れたときと同じ `install` をもう一度実行する。前の写しが置き換わる（手元のディレクトリから入れた場合も同じ）。
+
+```sh
+agy plugin install https://github.com/B16B1RD/bb-writ
+```
+
+更新後は、新しい Antigravity CLI セッションを開く。
+
 ## 仕組みと含まれるスキル
 
 入口のスキル `bb-writ` が呼ばれると、次の順に進む。
@@ -151,7 +175,7 @@ grok plugin install <ディレクトリ> --trust
 5. 必要な原則だけを読んで進める。
 6. 「何を実行し、どの結果を見て、依頼を満たすと判断したか」を返す。
 
-Claude Code では、変更を書く依頼の成果物を、入口（指揮者）は自分で書かない。入口は別プロセスの書く子に書かせて、返った実物を確かめる。Codex では、最も難しい種類の依頼だけを書く子に任せ、ほかは入口が自分で書く。Grok Build では、最も難しい種類の依頼も含めて、どの依頼も入口が自分で書く（書く子を立てない）。push・PR の前には、新しい文脈の検証役に成果物を検証させる。
+Claude Code では、変更を書く依頼の成果物を、入口（指揮者）は自分で書かない。入口は別プロセスの書く子に書かせて、返った実物を確かめる。Codex では、最も難しい種類の依頼だけを書く子に任せ、ほかは入口が自分で書く。Grok Build と Antigravity CLI では、最も難しい種類の依頼も含めて、どの依頼も入口が自分で書く（書く子を立てない）。Antigravity CLI の入口は、判定を任せる子を Claude Code・Codex・Grok Build の専用ログインで立てる。push・PR の前には、新しい文脈の検証役に成果物を検証させる。
 
 この README に出てくる子の役の名前は、次のとおり。
 
@@ -173,11 +197,11 @@ bb-writ が立てる子が Fable を使えないときの動きは、[`delegate`
 - 学び：`reflect`（振り返って行き先へ送る）、`correct`（繰り返す誤りを起こせなくする）。
 - 探索：`unknowns`（実装前に、盲点の洗い出しや案の比較をする）。進め方の全文は本体 `explore` にある。使い方は[スキルの使い方](docs/skills.md)の「3. unknowns（実装の前の探索）」にある。
 - 原則：1 本ずつ別のスキル `principle-*`（18 本）。本体の「原則の索引」から、仕事の局面に当たるものだけを呼ぶ。
-- 守りの hook（Claude Code。`scripts/push_guard.py`）：入口 `bb-writ` か本体 `conduct` を呼んだセッション（launcher で立てる子は含まない）で、関門（push・PR の前の照合。`work.py op run`）を通さない普段の書き方の `git push`・`gh pr create`・`gh pr merge`・`gh release create` を拒否する。探索の入口 `unknowns` だけを呼んだセッションは、対象でない。範囲と止めない書き方は `scripts/push_guard.py` の docstring にある。Codex と Grok Build では何も止めない（関門を通さずに外へ出さないことは、入口のスキルの文が求める）。
+- 守りの hook（Claude Code。`scripts/push_guard.py`）：入口 `bb-writ` か本体 `conduct` を呼んだセッション（launcher で立てる子は含まない）で、関門（push・PR の前の照合。`work.py op run`）を通さない普段の書き方の `git push`・`gh pr create`・`gh pr merge`・`gh release create` を拒否する。探索の入口 `unknowns` だけを呼んだセッションは、対象でない。範囲と止めない書き方は `scripts/push_guard.py` の docstring にある。Codex と Grok Build では何も止めない。Antigravity CLI は hook を読み込まない（関門を通さずに外へ出さないことは、入口のスキルの文が求める）。
 
 ## 任意機能の準備
 
-push・PR まで頼む場合と `delegate`・`interrogate`・`reflect`・`playbook-eval` を使う場合は、[前提](#前提)に加えて、ここの準備が要る。bb-writ は、実装を任せる書く子（Claude Code。Codex では最も難しい種類の依頼。Grok Build の入口は、書く子を立てない）と、判定を任せる子（検証役・審査役・確かめ役・返す前の判定の子）を CLI の別プロセスとして起動する。その子は、普段のログインでなく、bb-writ だけが使うログイン（専用ログイン）で動く。分けるのは、子の使った量を普段の作業と区別し、普段の設定（個人の指示・hook・プラグイン）を子に混ぜないため。
+push・PR まで頼む場合と `delegate`・`interrogate`・`reflect`・`playbook-eval` を使う場合は、[前提](#前提)に加えて、ここの準備が要る。bb-writ は、実装を任せる書く子（Claude Code。Codex では最も難しい種類の依頼。Grok Build と Antigravity CLI の入口は、書く子を立てない）と、判定を任せる子（検証役・審査役・確かめ役・返す前の判定の子）を CLI の別プロセスとして起動する。その子は、普段のログインでなく、bb-writ だけが使うログイン（専用ログイン）で動く。分けるのは、子の使った量を普段の作業と区別し、普段の設定（個人の指示・hook・プラグイン）を子に混ぜないため。
 
 何を用意するか：
 

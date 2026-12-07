@@ -31,7 +31,7 @@ description: 入口 `bb-writ` の手順 6〜8 で、変更を確かめ、届け�
 
 **CI を試し場にしない。** 手元で確かめられる差（BSD と GNU のコマンド、macOS 標準の bash 3.2、一時ディレクトリの symlink など）は手元で潰してから CI に出す。調べるための job・step・commit を push・pull_request で動く workflow に足さず、確かめるための push を重ねない。手元に無い環境での確認が必須なら、潰した後にまとめて 1 回、push で動かない起動（`workflow_dispatch` など）か、その環境の利用者の手元で行う。workflow を足す・変えることが依頼に無ければ聞く（入口の手順 1）。出す前に起動条件を読む（1 回の push で push と pull_request の両方が同じ job を動かすことがある）。落ちたら、ログと仕様から原因を絞って手元で直し、次の 1 回の前に、落ちた差と読んだ仕様を記録に書く。
 
-**CI の結果まで見る。** push・PR の後は、その commit の CI が終わるまで待ち、job ごとの結果を返答の 3 に書く。Claude Code では、`delegate` の「待ち方と止め方」の、指揮者が自分で流すコマンドの形で、`gh run watch --exit-status <id>` を背景に回し、終了コードのファイルを `--wait --file` で待つ（`--pid` も足す）。Codex・Grok Build では、1 回の呼び出しを `timeout 540 gh run watch --exit-status <id>` にしてくり返す（打ち切りは終了コード 124 で、CI の失敗と見分ける）。`work.py` の release の拒否が示す `gh run watch --exit-status <id> -R <repo>` も同じ形で呼ぶ。終わる前に「済んだ」と書かない。cancelled も失敗と同じに扱う。Release は CI が通った commit にだけ出す（`work.py op run` の release が拒否する）。workflow の `timeout-minutes` は、`gh run list`・`gh run view` で見た最も遅い OS の成功した実行の最長の 3 倍以上にし、打ち切りにテストを削って合わせない。
+**CI の結果まで見る。** push・PR の後は、その commit の CI が終わるまで待ち、job ごとの結果を返答の 3 に書く。Claude Code では、`delegate` の「待ち方と止め方」の、指揮者が自分で流すコマンドの形で、`gh run watch --exit-status <id>` を背景に回し、終了コードのファイルを `--wait --file` で待つ（`--pid` も足す）。Codex・Grok Build・Antigravity CLI では、1 回の呼び出しを `timeout 540 gh run watch --exit-status <id>` にしてくり返す（打ち切りは終了コード 124 で、CI の失敗と見分ける）。`work.py` の release の拒否が示す `gh run watch --exit-status <id> -R <repo>` も同じ形で呼ぶ。終わる前に「済んだ」と書かない。cancelled も失敗と同じに扱う。Release は CI が通った commit にだけ出す（`work.py op run` の release が拒否する）。workflow の `timeout-minutes` は、`gh run list`・`gh run view` で見た最も遅い OS の成功した実行の最長の 3 倍以上にし、打ち切りにテストを削って合わせない。
 
 完了の証拠は、確認した成果物の版（commit・PR・ファイルのパス）、検証の手順と入力、結果、残った範囲を結び付ける。検証の後に成果物や前提が変わったら、影響する証拠を取り直す。出力はコマンドと観測をそのまま載せ、要約で置き換えない。長いものは、担当を取った仕事では `claim` の出力の `note.evidence_dir`、担当を取らない読むだけの仕事では `~/.local/state/bb-writ/notes/<owner>__<repo>/` に置いてパスを示す（`/tmp` は消えるので使わない。そこにしか書けなければ、そう書く）。PR などの本文には「なぜ・何が変わるか・範囲・壊れうる所・どう確かめたか・戻し方」を書く。必須の PR や CI を作るために仕事を変形させない。
 
@@ -41,7 +41,7 @@ description: 入口 `bb-writ` の手順 6〜8 で、変更を確かめ、届け�
 
 **前例を写す変更。** 依頼か作業の記録が同じ種類の前の commit（前例）を名指しでき、差分が前例と同じファイルの同じ箇所で値だけを進める変更（バージョンの固定の更新、同じ形の記録の行の追加など）は、成果物の検証役と条件 (5) の子を立てない。前例が流した確かめのコマンドを流し、`git diff <前例>^ <前例> --stat` と自分の差分の `--stat`・hunk を並べた結果を証拠の置き場に残す。監査役には前例の commit とその道筋を渡し、前例の形に収まっているかも判定させる。前例の形を超えたら、下の検証役を立てる。前例の外で見つけた範囲の外（`conduct` の「やらないこと」）のものは、差分に入れず、入口の返答の 4 に Issue の候補として書く。
 
-届ける commit を checkout した未 commit の変更が無い作業場所を `--cwd` にして、`delegate` の launcher で読み取り専用の子を 1 人立てる。Claude Code なら `--model opus --effort high` を渡し（違うモデルで動いたときの `model_substituted` は返答の 3 に書く）、Codex・Grok Build ならモデルを渡さない（`--interrogate`・`--audit` は付けない。`interrogate` と返す前の判定は別に通す）。launcher の子は GitHub を読めないので、Issue の本文・依頼の文・PR の本文の下書きは依頼文に引用で写す。作業者の報告を正しいものとして渡さない。依頼文は次の形にする（＜＞の中を埋める）。
+届ける commit を checkout した未 commit の変更が無い作業場所を `--cwd` にして、`delegate` の launcher で読み取り専用の子を 1 人立てる。Claude Code なら `--model opus --effort high` を渡し（違うモデルで動いたときの `model_substituted` は返答の 3 に書く）、Codex・Grok Build ならモデルを渡さない（Antigravity CLI の指揮者は、立てる子のホストの側に従う）（`--interrogate`・`--audit` は付けない。`interrogate` と返す前の判定は別に通す）。launcher の子は GitHub を読めないので、Issue の本文・依頼の文・PR の本文の下書きは依頼文に引用で写す。作業者の報告を正しいものとして渡さない。依頼文は次の形にする（＜＞の中を埋める）。
 
 > あなたは、このリポジトリの変更を、人の PR レビューに出す直前に検証する役です。書いたのは別の作業者で、あなたはこの成果物を初めて見ます。作業者の報告（PR の本文・commit の件名・コメント）は主張であって、正しいとは限りません。
 >

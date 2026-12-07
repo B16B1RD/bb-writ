@@ -11,7 +11,7 @@ description: 入口 bb-writ の手順 5 で、feature・bug・docs-skill の手�
 
 作業の単位はタスクで、担当の名前はホストと session ID。1 タスクに 1 worktree・1 ブランチ。担当が違うタスクは並行し、同じリポジトリへのローカル統合は直列にする。補助コードは作業場所の確保・排他・保存先と commit の照合だけを担い、工程はエージェントが決める。
 
-`<work.py>` はプラグインの `scripts/work.py`（Claude Code は `${CLAUDE_PLUGIN_ROOT}/scripts/work.py`、Codex・Grok Build はこの SKILL.md から 2 つ上）。Python 3.9 以上、Linux・macOS・WSL2 が前提。
+`<work.py>` はプラグインの `scripts/work.py`（Claude Code は `${CLAUDE_PLUGIN_ROOT}/scripts/work.py`、Codex・Grok Build・Antigravity CLI はこの SKILL.md から 2 つ上）。Python 3.9 以上、Linux・macOS・WSL2 が前提。
 
 ## 始める
 

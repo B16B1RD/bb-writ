@@ -5,4 +5,4 @@ description: コード・文書・スキル・解析に関する技術的な依�
 
 # bb-writ（入口）
 
-この依頼を、指揮者として進める。最初に、進め方の全文を持つスキル `bb-writ:conduct` を読み、その本文に従う（Claude Code では Skill ツールから呼ぶ。Codex・Grok Build では、スキル一覧にある `conduct` の SKILL.md を読む）。会話が要約された後に読み直すのも `bb-writ:conduct` で、この入口（`bb-writ:bb-writ`）は呼び直さない。
+この依頼を、指揮者として進める。最初に、進め方の全文を持つスキル `bb-writ:conduct` を読み、その本文に従う（Claude Code では Skill ツールから呼ぶ。Codex・Grok Build・Antigravity CLI では、スキル一覧にある `conduct` の SKILL.md を読む）。会話が要約された後に読み直すのも `bb-writ:conduct` で、この入口（`bb-writ:bb-writ`）は呼び直さない。
