@@ -482,7 +482,8 @@ QUOTED_PLACES = {
     "専用ログインが無い": {  # delegate の「理由が専用ログインの不足（「専用ログインが無い」…）なら」（launcher の problems の理由）
         "launch.py の missing_login": ("test_a_missing_claude_login_says_how_to_set_it_up",
                                        "test_only_a_missing_login_marks_the_record_even_when_the_cli_is_not_on_the_path",
-                                       "test_only_a_missing_login_marks_the_record_even_when_the_cli_is_not_on_the_path"),
+                                       "test_only_a_missing_login_marks_the_record_even_when_the_cli_is_not_on_the_path",
+                                       "test_an_agy_child_without_the_dedicated_login_is_unavailable"),
         "work.py の integrate": ("関門の理由の中の例示「（専用ログインが無いなど）」。delegate が名指しするのは launcher の problems の理由",),
         "work.py の op_step": ("関門の理由の中の例示「（専用ログインが無いなど）」。delegate が名指しするのは launcher の problems の理由",),
     },

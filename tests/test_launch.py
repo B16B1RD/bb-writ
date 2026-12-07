@@ -636,6 +636,32 @@ FAKE_GROK = textwrap.dedent(r'''
                       **({"sessionId": ["g"]} if mode == "shapes" else {})}))
 ''').lstrip()
 
+FAKE_AGY = textwrap.dedent(r'''
+    #!/usr/bin/env python3
+    import json, os, sys, time
+    _f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_env.json")  # 子の環境を絞る launcher でも、テストの設定を届ける
+    os.environ.update({k: v for k, v in json.load(open(_f)).items() if k not in os.environ})
+    open(os.environ["FAKE_ARGS"] + ".allenv", "w").write(json.dumps(sorted(k for k in os.environ if not k.startswith("FAKE_"))))
+    env = {k: os.environ[k] for k in ("HOME", "TMPDIR") if k in os.environ}
+    open(os.environ["FAKE_ARGS"], "w").write(json.dumps(sys.argv[1:] + ["ENV=" + json.dumps(env, sort_keys=True)]))
+    open(os.environ["FAKE_ARGS"] + ".calls", "a").write(json.dumps(sys.argv[1:]) + "\n")  # 起動ごとに 1 行
+    mode = os.environ.get("FAKE_MODE", "good")
+    # 1.5.25 の stream-json の形。続き（--conversation）は渡した会話を返し、最初の起動は新しい会話を返す
+    cid = sys.argv[sys.argv.index("--conversation") + 1] if "--conversation" in sys.argv else "c0ffee00-0000-4000-8000-000000000001"
+    model = sys.argv[sys.argv.index("--model") + 1]
+    print(json.dumps({"event": "init", "conversation_id": cid, "init": {"model": model, "cwd": os.getcwd(), "tools": []}}), flush=True)
+    if os.environ.get("FAKE_HANG"):  # 時間切れ（init の後、result を出す前に止められる）
+        time.sleep(60)
+    result = {"conversation_id": cid, "status": "SUCCESS", "response": os.environ["FAKE_TEXT"], "num_turns": 1, "usage": {"total_tokens": 10}}
+    if mode == "denied":  # 承認の要る操作を -p で拒まれた（実物は status を SUCCESS のまま、response を空にする）
+        result.update(response="", denied_actions=[{"action": "read_file", "display_name": "ReadFile"}])
+        print("jetski: no output produced — a tool required the \"read_file\" permission", file=sys.stderr)
+    if mode == "error":
+        result.update(status="ERROR", response="", error="invalid model selection")
+    print(json.dumps({"event": "result", "result": result}))
+    sys.exit(1 if mode == "error" else 0)
+''').lstrip()
+
 # 偽の CLI の共通の部分: Claude Code 2.1.309 の Bash のように、新しいセッションでプロセスを起こし、その下に 6 段の鎖（実物の sandbox の木と
 # 同じくらいの深さ。最後の段が sleep 600）を起こして、自分は先に終わる。上の段はコマンド名に ) を含め（/proc の stat を最初の ) で切ると
 # 読み違える）、主スレッドだけを終わらせて別のスレッドで動き続ける（ゾンビに見えるが生きていて、下の段もまだ付け替わらない）。
@@ -826,14 +852,15 @@ class TestLaunch(unittest.TestCase):
         t = Path(self.tmp.name)
         self.bin, self.cfg, self.state, self.cwd = t / "bin", t / "cfg", t / "state", t / "repo"
         self.home = t / "default-home"  # 実物のホームを見ると、同じ時刻に別の道具が作った空のファイル（~/.claude.json.lock）を残りと数えて落ちる
-        for d in (self.bin, self.cfg / "codex-home", self.cfg / "grok-auth", self.state, self.cwd, self.home):
+        for d in (self.bin, self.cfg / "codex-home", self.cfg / "grok-auth", self.cfg / "agy-home" / ".gemini" / "antigravity-cli", self.state, self.cwd, self.home):
             d.mkdir(parents=True)
         (self.cwd / "a.txt").write_text("x\n")
         (self.cfg / "codex-home" / "auth.json").write_text("{}")
         (self.cfg / "grok-auth" / "auth.json").write_text("{}")
+        (self.cfg / "agy-home" / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text("{}")
         (self.cfg / ".env").write_text("X=1\n")
         (self.cfg / ".env.keys").write_text("K=1\n")
-        for name, body in (("codex", FAKE_CODEX), ("claude", FAKE_CLAUDE), ("grok", FAKE_GROK), ("dotenvx", FAKE_DOTENVX)):
+        for name, body in (("codex", FAKE_CODEX), ("claude", FAKE_CLAUDE), ("grok", FAKE_GROK), ("agy", FAKE_AGY), ("dotenvx", FAKE_DOTENVX)):
             (self.bin / name).write_text(body.replace("/usr/bin/env python3", sys.executable).replace("# ORPHAN\n", ORPHAN).replace("# LEASE\n", LEASE_PEEK))
             (self.bin / name).chmod(0o755)
         self.prompt = t / "prompt.md"
@@ -9221,6 +9248,98 @@ launch.claude_reads = claude_reads
 
 
 
+    def agy_call(self):
+        """直前に起こした Antigravity CLI の子の (argv, --settings, 環境の HOME・TMPDIR)。"""
+        argv = json.loads(self.args_file.read_text())
+        env = json.loads(argv.pop()[len("ENV="):])
+        return argv, json.loads(argv[argv.index("--settings") + 1]), env
+
+    def test_an_agy_child_is_read_only_in_the_sandbox_with_the_dedicated_home(self):
+        """読み取り専用の Antigravity CLI の子は、専用ログインの HOME で、--sandbox と Default のモード・proceed-in-sandbox で動き、対象と /tmp と
+        戻した場所に書けず、書けるのは起動ごとの一時ディレクトリだけ。親の DBUS_SESSION_BUS_ADDRESS（鍵束）と認証情報らしい変数は渡さない。"""
+        rc, rec = self.run_launch("agy", extra=["--audit"], env_extra={"DBUS_SESSION_BUS_ADDRESS": "unix:path=/x", "GH_TOKEN": "t"})
+        self.assertEqual((rc, rec["session"], rec["model_effective"]), (0, "c0ffee00-0000-4000-8000-000000000001", ["gemini-4-neon"]), rec)
+        self.assertIn(rec["status"], ("ok", "not-run"), rec)
+        argv, settings, env = self.agy_call()
+        scratch = Path(rec["scratch"])
+        self.assertEqual(env, {"HOME": str(self.cfg / "agy-home"), "TMPDIR": str(scratch)})
+        passed = set(json.loads(Path(str(self.args_file) + ".allenv").read_text()))
+        self.assertFalse({"DBUS_SESSION_BUS_ADDRESS", "GH_TOKEN"} & passed, passed)
+        self.assertEqual(argv[argv.index("--model") + 1: argv.index("--model") + 4], ["gemini-4-neon", "--effort", "high"])
+        self.assertIn("--sandbox", argv)
+        self.assertNotIn("--conversation", argv)
+        self.assertEqual((settings["agentMode"], settings["toolPermission"]), ("", "proceed-in-sandbox"))
+        rules = settings["permissions"]
+        for place in (self.cwd.resolve(), Path("/tmp")):
+            self.assertIn(f"write_file({place})", rules["deny"])
+        lent = [r[10:-1] for r in rules["allow"] if r != f"read_file({scratch})"]
+        self.assertTrue(any(str(self.state / "work") in x for x in lent), rules)  # 監査役は作業の記録を読める
+        for x in lent:
+            self.assertIn(f"write_file({x})", rules["deny"])
+        self.assertIn(f"read_file({scratch})", rules["allow"])
+        self.assertNotIn(f"write_file({scratch})", rules["deny"])
+        prompt = argv[argv.index("-p") + 1]
+        self.assertIn(str(scratch), prompt)
+        self.assertIn(str(LAUNCH.parent.parent / "skills"), prompt)  # 監査役はスキルの置き場を名指しされる
+
+    def test_agy_rules_never_deny_reading_a_place_that_holds_one_it_lets_back(self):
+        """読みを拒む場所が、戻した場所を含まない（含むと、戻した中で書き込みを拒んだ場所に子のコマンドが書けた。1.5.25 の実測）。
+        戻した場所は全部、書き込みも拒む（一時ディレクトリを除く）。表の変数が移した認証情報の置き場は、読みを拒む。"""
+        from unittest import mock
+        launch = load_launch()
+        home = self.home.resolve()
+        (home / ".cache").mkdir()
+        (home / ".ssh").mkdir()
+        moved = Path(self.tmp.name).resolve() / "moved-gnupg"
+        moved.mkdir()
+        scratch = (self.state / "delegations" / "x" / "tmp").resolve()
+        env = {"HOME": str(home), "BB_WRIT_CONFIG_DIR": str(self.cfg), "BB_WRIT_STATE_DIR": str(self.state), "GNUPGHOME": str(moved)}
+        with mock.patch.dict(os.environ, env):
+            rules = launch.agy_rules(self.cwd.resolve(), None, launch.read_only_env(dict(os.environ)), True, scratch)
+        allowed = [Path(r[10:-1]) for r in rules["allow"]]
+        read_denied = [Path(r[10:-1]) for r in rules["deny"] if r.startswith("read_file(")]
+        write_denied = [Path(r[11:-1]) for r in rules["deny"] if r.startswith("write_file(")]
+        self.assertIn(scratch, allowed)
+        self.assertIn(home / ".cache", allowed)
+        self.assertIn(self.state / "work", [a for a in allowed if a != scratch] + [a.parent for a in allowed])  # 監査役は作業の記録を読める
+        for d in read_denied:
+            self.assertFalse([a for a in allowed if a == d or d in a.parents], f"{d} を拒むと、戻した場所が中に入る")
+        self.assertEqual(sorted(set(allowed) - {scratch}), sorted(a for a in set(write_denied) if a in allowed))
+        self.assertIn(moved, read_denied)
+        self.assertNotIn(home, read_denied)
+
+    def test_an_agy_writer_is_refused_before_anything_starts(self):
+        p = self.run_launch("agy", extra=["--write"], raw=True)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("Antigravity CLI の書く子は無い", p.stderr)
+        self.assertFalse(self.args_file.exists())
+
+    def test_an_agy_child_that_timed_out_continues_its_conversation(self):
+        """時間切れで止めた子は、init の行の会話の ID を記録し、--resume で同じ会話（--conversation）を同じ一時ディレクトリで続ける。"""
+        rc, first = self.run_launch("agy", extra=["--timeout", "2"], env_extra={"FAKE_HANG": "1"})
+        self.assertEqual((first["status"], first["session"], first["resumable"]), ("timeout", "c0ffee00-0000-4000-8000-000000000001", True), first)
+        rc, again = self.run_launch(None, extra=["--resume", first["out"]])
+        self.assertIn(again["status"], ("ok", "not-run"), again)
+        argv, settings, env = self.agy_call()
+        self.assertEqual(argv[argv.index("--conversation") + 1], first["session"])
+        self.assertEqual((again["scratch"], env["TMPDIR"]), (first["scratch"], first["scratch"]))
+
+    def test_an_agy_child_stopped_by_a_denied_approval_or_an_error_fails(self):
+        for mode, word in (("denied", "承認の要る操作を拒まれて止まった"), ("error", "invalid model selection")):
+            with self.subTest(mode):
+                rc, rec = self.run_launch("agy", mode)
+                self.assertEqual(rec["status"], "failed", rec)
+                self.assertTrue(any(word in x for x in rec["problems"]), rec)
+
+    def test_an_agy_child_without_the_dedicated_login_is_unavailable(self):
+        (self.cfg / "agy-home" / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").unlink()
+        rc, rec = self.run_launch("agy")
+        self.assertEqual((rec["status"], rec.get("no_login")), ("unavailable", True), rec)
+        self.assertIn("専用ログインが無い", rec["problems"][0])
+        self.assertIn("antigravity-oauth-token", rec["problems"][0])
+        self.assertFalse(self.args_file.exists())
+
+
 def wait_env(attended, **more):
     """--wait を実プロセスで呼ぶ環境。回す環境（対話の Claude Code のセッションか、launcher の Claude Code の子か、CI か）の
     CLAUDE_CODE_SESSION_ATTENDED と CLAUDE_CODE_DISABLE_BACKGROUND_TASKS（立つと既定が 170 秒になる）を外し、
@@ -9229,6 +9348,7 @@ def wait_env(attended, **more):
     if attended is not None:
         env["CLAUDE_CODE_SESSION_ATTENDED"] = attended
     return {**env, **more}
+
 
 
 class TestWait(unittest.TestCase):

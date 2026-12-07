@@ -70,9 +70,9 @@ from work import claude_staging_only, MAX_LEASE_MIN  # noqa: E402
 # 周ごとに文の指摘を出し続け、利用者の Fable の週の枠を使い切った。2026-11）。
 # 監査役は Opus high（Opus medium は見落とした）。Claude の書く子は Opus high。
 CHOICES = {
-    "audit": {"claude": ("opus", "high"), "codex": ("gpt-6-sol", "medium"), "grok": ("grok-4.7", "medium")},
-    "interrogate": {"claude": ("opus", "high"), "codex": ("gpt-6-sol", "medium"), "grok": ("grok-4.7", "medium")},
-    "read": {"claude": ("sonnet", "medium"), "codex": ("gpt-6-sol", "medium"), "grok": ("grok-4.7", "medium")},
+    "audit": {"claude": ("opus", "high"), "codex": ("gpt-6-sol", "medium"), "grok": ("grok-4.7", "medium"), "agy": ("gemini-4-neon", "high")},
+    "interrogate": {"claude": ("opus", "high"), "codex": ("gpt-6-sol", "medium"), "grok": ("grok-4.7", "medium"), "agy": ("gemini-4-neon", "high")},
+    "read": {"claude": ("sonnet", "medium"), "codex": ("gpt-6-sol", "medium"), "grok": ("grok-4.7", "medium"), "agy": ("gemini-4-neon", "medium")},
     "write": {"claude": ("opus", "high"), "codex": ("gpt-6-sol", "medium"), "grok": ("grok-4.7", "medium")},
     "hardest": {"claude": ("fable", "medium"), "codex": ("gpt-6.1-sol", "high")},
 }
@@ -565,6 +565,26 @@ def claude_reads(cwd: Path, git_dir: Path | None, env: dict, audit: bool) -> dic
     back = drvfs_reopened(allow, mounts)
     deny = fold_into([*deny, *mounts], mounts, back)  # 入れ子のマウントも外側のマウントに畳む。戻した場所の中の拒否は残す
     return {"denyRead": list(dict.fromkeys(str(p) for p in deny)), "allowRead": list(dict.fromkeys(str(p) for p in [*allow, *back]))}
+
+
+def agy_rules(cwd: Path, git_dir: Path | None, env: dict, audit: bool, scratch: Path) -> dict:
+    """読み取り専用の Antigravity CLI の子の --settings の permissions。読ませる場所と拒む場所は、読み取り専用の Claude Code の子
+    （claude_reads）と同じ一覧から作る。agy の sandbox（--sandbox）は、システムの置き場・/tmp・作業場所（cwd）と、allow の read_file に
+    書いた場所だけを子のコマンドに見せ、ホームは見せない。作業場所の外を読む道具の呼び出しは承認が要り、-p では拒まれて実行ごと止まる
+    （1.5.25 の実測）。そこで:
+    - allow の read_file: claude_reads が戻す場所（作業場所の外のもの）と、書ける一時ディレクトリ scratch。
+    - deny の write_file: 作業場所・/tmp・戻した場所（scratch のほか、子が書ける場所は作業場所の外に無い）。
+    - deny の read_file: claude_reads が拒む場所のうち、戻した場所を含まないもの（戻した中の認証情報の置き場・表の変数が移した先など）。
+    戻した場所を含む場所（ホーム・状態の置き場）を read_file で拒むと、その中で write_file を拒んだ場所に、子のコマンドが書けた（同版の実測）。
+    戻した場所の中で拒んだ場所は、子には空の読み取り専用のディレクトリに見える。
+    守らない範囲: claude_reads の守らない範囲。/dev/shm は子の sandbox の中だけの置き場で、ホストに残らない（同版の実測）。"""
+    reads = claude_reads(cwd, git_dir, env, audit)
+    inside = lambda p, d: p == d or d in p.parents  # noqa: E731
+    allow = [Path(p) for p in reads["allowRead"] if not inside(Path(p), cwd)] + [scratch]
+    deny = [p for p in map(Path, reads["denyRead"]) if not any(inside(a, p) for a in allow)]
+    keep = [p for p in allow if p != scratch]
+    return {"allow": [f"read_file({p})" for p in dict.fromkeys(allow)],
+            "deny": [f"write_file({p})" for p in dict.fromkeys([cwd, Path("/tmp"), *keep])] + [f"read_file({p})" for p in dict.fromkeys(deny)]}
 
 
 def home_entries(skip: list[Path]) -> tuple[set[str], set[str], set[str]]:
@@ -1254,10 +1274,16 @@ def missing_login(host: str) -> NoLogin | None:
     if host == "codex" and not (cfg / "codex-home" / "auth.json").is_file():
         home = cfg / "codex-home"
         return NoLogin(f"専用ログインが無い: {home}/auth.json（CODEX_HOME={home} codex login。README の「任意機能の準備」の「Codex の専用ログイン」）")
+    if host == "agy" and not (cfg / "agy-home" / AGY_TOKEN).is_file():
+        home = cfg / "agy-home"
+        return NoLogin(f"専用ログインが無い: {home}/{AGY_TOKEN}（env -u DBUS_SESSION_BUS_ADDRESS HOME={home} agy でログインする。"
+                       "README の「任意機能の準備」の「Antigravity CLI の専用ログイン」）")
     return None
 
 
-HOSTS = ("claude", "codex", "grok")
+HOSTS = ("claude", "codex", "grok", "agy")
+# Antigravity CLI のログインのトークンの置き場（HOME の下。置き場を動かす環境変数は無く、専用ログインは HOME を付け替えて分ける。1.5.25）
+AGY_TOKEN = ".gemini/antigravity-cli/antigravity-oauth-token"
 
 
 def host_refused(host: str, cwd: Path) -> str | None:
@@ -1423,6 +1449,37 @@ def command(a, prompt: str, scratch: Path) -> tuple[list[str], dict, str | None]
                "--sandbox", profile, "--always-approve",
                "--no-leader", "--no-auto-update", "--no-subagents", "--disable-web-search", "--disallowed-tools", "x_search",
                "-r" if a.resume else "-s", a.session]
+        return cmd, env, None
+    if a.host == "agy":
+        # 読み取り専用だけ（書く子は main が拒む）。読み書きの規則は agy_rules。Default のモード（agentMode ""）と proceed-in-sandbox で、
+        # sandbox の中のコマンドは承認なしで動き、sandbox を外れる操作と作業場所の外の道具の読み書きは -p で拒まれて実行ごと止まる。
+        # Auto のモード（既定）は、sandbox を外れる操作を別のモデルの審査で通し、ホームの外の偽の認証情報を読めた（1.5.25）
+        if not shutil.which("agy"):
+            return [], env, "agy が PATH に無い"
+        if not os.environ.get("HOME") or Path.home().resolve() == Path("/"):
+            return [], env, "HOME が無いか / を指すので、読み取り専用の Antigravity CLI の子の読みを絞れない"
+        if a.cwd == Path.home().resolve() or a.cwd in Path.home().resolve().parents:
+            return [], env, "対象がホームそのものかホームを含む場所なので、読み取り専用の Antigravity CLI の子にホームの認証情報を拒めない（作業場所は丸ごと読める）"
+        if any(a.cwd == Path(os.path.realpath(p)) for p in read_only_secrets()):
+            return [], env, f"対象 {a.cwd} が認証情報の置き場そのものなので、読み取り専用の Antigravity CLI の子にその中の認証情報を拒めない"
+        if a.cwd == Path("/tmp") or a.cwd in scratch.parents:
+            return [], env, f"対象が /tmp そのものか一時ディレクトリ {scratch} を含むので、読み取り専用の Antigravity CLI の子の書き込みを一時ディレクトリに絞れない"
+        git_dir, why = grok_git_dir(a.cwd)
+        if why:
+            return [], env, why
+        scratch.mkdir(parents=True, exist_ok=True)
+        # 子に渡す環境は、読み取り専用の Codex の子と同じ（許可の一覧から、認証情報らしい名前を除く）。DBUS_SESSION_BUS_ADDRESS を渡さないので、
+        # agy はトークンを OS の鍵束でなく HOME の下のファイルに置く
+        secret = {e["name"] for e in secret_env(env)["envVars"]}
+        env = {k: v for k, v in read_only_env(env).items() if k not in secret}
+        settings = {"agentMode": "", "toolPermission": "proceed-in-sandbox", "permissions": agy_rules(a.cwd, git_dir, env, a.audit, scratch)}
+        env.update(HOME=str(cfg / "agy-home"), TMPDIR=str(scratch))
+        prompt += f"\n一時ファイルは {scratch} の下に作る（/tmp と対象には書けない）。\n"
+        if a.audit:
+            prompt += f"bb-writ のスキル: {Path(__file__).resolve().parents[1] / 'skills'}（`playbook-verify/SKILL.md` など、bb-writ のスキルはこの下を読む）。\n"
+        cmd = ["agy", "-p", prompt, "--output-format", "stream-json", "--model", a.model, "--effort", a.effort,
+               "--sandbox", "--disable-slash-commands", "--settings", json.dumps(settings),
+               *(["--conversation", a.session] if a.resume else [])]
         return cmd, env, None
     home = cfg / "codex-home"
     if not shutil.which("codex"):
@@ -1593,6 +1650,30 @@ def parse_grok(out: str) -> dict:
             "errors": [str(d.get("message") or "")[:300]] if error else [],
             "model_effective": sorted(obj(d.get("modelUsage")).keys()) or None,  # effort は結果に出ない
             "usage": {"cost_usd": d.get("total_cost_usd"), "turns": d.get("num_turns")}}
+
+
+def parse_agy(out: str) -> dict:
+    """Antigravity CLI の --output-format stream-json（1.5.25）。最初の init の行に conversation_id と実際のモデル、最後の result の行に
+    結果がある。時間切れで止めると result が出ないので、続きに使う session は init から取る。承認の要る操作を -p で拒まれて止まると、
+    status は SUCCESS のまま、response が空で denied_actions が付く。"""
+    session, model, r = None, None, {}
+    for line in json_lines(out):
+        try:
+            e = obj(json.loads(line))
+        except (ValueError, RecursionError):
+            continue
+        if e.get("event") == "init":
+            session = text_of(e.get("conversation_id")) or session
+            model = text_of(obj(e.get("init")).get("model")) or model
+        elif e.get("event") == "result":
+            r = obj(e.get("result"))
+            session = text_of(r.get("conversation_id")) or session
+    failed = bool(r) and r.get("status") != "SUCCESS"
+    denied = r.get("denied_actions") if isinstance(r.get("denied_actions"), list) else []
+    errors = ([str(r.get("error") or r.get("status"))[:300]] if failed else []) + (
+        [f"承認の要る操作を拒まれて止まった: {json.dumps(denied, ensure_ascii=False)[:300]}"] if denied else [])
+    return {"text": "" if failed else text_of(r.get("response")), "session": session, "is_error": failed or bool(denied),
+            "errors": errors, "model_effective": [model] if model else None, "usage": r.get("usage") if isinstance(r.get("usage"), dict) else None}
 
 
 RAN = ("yes", "no", "not-needed")
@@ -2519,7 +2600,7 @@ def launch_main(ap: Parser) -> int:
             ap.error(f"--resume の記録を読めない: {e!r}"[:300])
         if a.host or a.cwd or a.model or a.effort or a.write or a.interrogate or a.audit or a.hardest:
             ap.error("--resume は host・cwd・model・effort・write・interrogate・audit・hardest を前の記録から取る（違う権限で続けない）。一緒に渡さない")
-        if not (prev.get("host") in ("claude", "codex", "grok") and all(isinstance(prev.get(k), str) and prev[k] for k in ("cwd", "model_requested", "effort_requested", "session"))
+        if not (prev.get("host") in HOSTS and all(isinstance(prev.get(k), str) and prev[k] for k in ("cwd", "model_requested", "effort_requested", "session"))
                 and isinstance(prev.get("write"), bool)):
             ap.error(f"--resume の記録に、続きから起動するのに要るもの（host・cwd・model・effort・write・session）が無い: {a.resume}")
         if prev.get("resumable") is not True:
@@ -2543,10 +2624,10 @@ def launch_main(ap: Parser) -> int:
         # 続きが使う一時の置き場の排他を、ここで取って終わりまで持つ（片付けは、排他を取れた置き場だけを消す）。無ければ続けない:
         # 無いまま続けると、空の一時ディレクトリを作り直して起動し、子は前の起動で写した対象を失ったまま続きを始める。
         # 片付けの対象の置き場からも続けない（まだ消えていなくても。片付けが途中で止まって、中身が半分かもしれない）
-        if prev["host"] == "codex" and not prev["write"] and not isinstance(prev.get("scratch"), str):
-            ap.error(f"--resume の記録に、読み取り専用の Codex の一時ディレクトリ（scratch）が無い: {a.resume}")
+        if prev["host"] in ("codex", "agy") and not prev["write"] and not isinstance(prev.get("scratch"), str):
+            ap.error(f"--resume の記録に、読み取り専用の子の一時ディレクトリ（scratch）が無い: {a.resume}")
         used = {"grok": ("grok_home", " grok_home ", "（Grok は前の home の session の記録から続ける）"),
-                "codex": ("scratch", "一時ディレクトリ（scratch）", "")}.get(prev["host"] if prev["host"] == "grok" or not prev["write"] else None)
+                "codex": ("scratch", "一時ディレクトリ（scratch）", ""), "agy": ("scratch", "一時ディレクトリ（scratch）", "")}.get(prev["host"] if prev["host"] == "grok" or not prev["write"] else None)
         if used:
             key, label, why_needed = used
             place = Path(prev[key]) if isinstance(prev.get(key), str) else None
@@ -2570,6 +2651,8 @@ def launch_main(ap: Parser) -> int:
         ap.error("--interrogate は読み取り専用の審査役に付ける。--write と一緒に渡さない")
     elif a.audit and (a.write or a.interrogate):
         ap.error("--audit は読み取り専用の監査役に付ける。--write・--interrogate と一緒に渡さない（審査役と監査役は別の子）")
+    elif a.host == "agy" and a.write:
+        ap.error("Antigravity CLI の書く子は無い（読み取り専用の子だけを起動する）。書く子は --host claude・codex・grok で起動する")
     elif a.hardest and not a.write:
         ap.error("--hardest は書く子に付ける。--write と一緒に渡す")
     elif not (a.host and a.cwd):
@@ -2591,14 +2674,14 @@ def launch_main(ap: Parser) -> int:
     # その下に置くと、対象のリポジトリや Git の管理ディレクトリの中かを判定し続けることになり、判定の穴が尽きなかった）
     scratch_at = Path(a.scratch) if a.scratch else state_dir() / "delegations" / stamp / "tmp"
     scratch = scratch_at.resolve()
-    if a.host == "codex" and not a.write:  # 記録を作る前に（状態の置き場が対象の下だと、記録も対象の中にできた）
+    if a.host in ("codex", "agy") and not a.write:  # 記録を作る前に（状態の置き場が対象の下だと、記録も対象の中にできた）
         if a.cwd in scratch.parents:
-            ap.error(f"bb-writ の状態の置き場 {state_dir()} が対象の中にある。読み取り専用の Codex は一時ディレクトリに書けるので、対象の外に置く")
+            ap.error(f"bb-writ の状態の置き場 {state_dir()} が対象の中にある。読み取り専用の Codex・Antigravity CLI の子は一時ディレクトリに書けるので、対象の外に置く")
         # Git の管理ディレクトリの中（.git の下、bare の形）なら、子がそこに ref を作れる。git は呼ばずに形で見る
         # 解く前の道筋でも見る（.git/refs を外への symlink にすると、解いた後の祖先から .git が消えた）
         unresolved = Path(os.path.abspath(scratch_at))
         if any(d.name == ".git" or all((d / n).exists() for n in ("HEAD", "objects", "refs")) for d in [*scratch.parents, *unresolved.parents]):
-            ap.error(f"bb-writ の状態の置き場 {state_dir()} が Git の管理ディレクトリの中にある。読み取り専用の Codex は一時ディレクトリに書けるので、外に置く")
+            ap.error(f"bb-writ の状態の置き場 {state_dir()} が Git の管理ディレクトリの中にある。読み取り専用の Codex・Antigravity CLI の子は一時ディレクトリに書けるので、外に置く")
     swept = {"removed": [], "problems": []}
     try:
         sweep_leftovers(time.time(), swept)
@@ -2641,7 +2724,7 @@ def launch_main(ap: Parser) -> int:
                 snapshot = (own, common, git_snapshot(own, common, a.cwd))
         if not why:
             cmd, env, why = command(a, a.prompt_file.read_text(encoding="utf-8") + contract, scratch)
-        if a.host == "codex" and not a.write and not why:
+        if a.host in ("codex", "agy") and not a.write and not why:
             rec["scratch"] = str(scratch)
             if not a.resume:  # 続きは、照合のときに取ってある。最初の起動は、作った直後のここで取る（記録を書く前から、片付けに消させない）
                 held, lost = hold_place(scratch)
@@ -2778,7 +2861,7 @@ def launch_main(ap: Parser) -> int:
                 if any(t.is_alive() for t in readers):
                     raise RuntimeError("子の CLI が終わった後も、ほかのプロセスが子の出力を開いたまま")
                 p = subprocess.CompletedProcess(cmd, None if exit_lost else child.poll(), stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace"))
-                got = {"claude": parse_claude, "codex": parse_codex, "grok": parse_grok}[a.host](p.stdout)
+                got = {"claude": parse_claude, "codex": parse_codex, "grok": parse_grok, "agy": parse_agy}[a.host](p.stdout)
                 budget = a.timeout - (time.monotonic() - t0)
                 if "model_fallback" not in rec and budget > 0 and fable_unavailable(a, got, timed_out, stop, left):
                     (out_dir / "stdout-first.jsonl").write_bytes(stdout)

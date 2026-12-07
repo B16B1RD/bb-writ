@@ -105,4 +105,5 @@ python3 <launch.py> --resume <前の記録の out> --prompt-file <続きの依�
 - **スキルの読み方:** 会話に入るのはスキルの名前・説明・SKILL.md の道筋の一覧だけで、本文は `read_file` で読む。本文は全部読む（`agy plugin validate` の「先頭 24000 バイトだけ」は、本文を会話に差し込む読み込みの上限）。
 - **入口:** 明示するなら `/bb-writ <依頼>`。入口は書く子を立てず、成果物を自分で書く（読み取り専用の確かめ役・監査役は立てる）。
 - **書ける範囲:** `task start` の作業場所は `~/.local/state/bb-writ/worktrees/` の下で、起動に `--add-dir ~/.local/state/bb-writ` が無いと、非対話（`agy -p`）ではそこへの書き込みが拒否される。書き込みを拒否されたら、迂回せずに止めて、その理由と付ける引数を返答に書く。
-- **子のホスト:** launcher に Antigravity CLI の子は無い。判定を任せる子は `--host claude|codex|grok` のうち専用ログインのあるもので立てる。同じ系統の新しい文脈（`interrogate` の審査役 A）は、起動できないものとして扱う。Antigravity CLI で Claude のモデルを使っているときは、別系統は `codex` か `grok`。
+- **子のホスト:** launcher の Antigravity CLI の子（`--host agy`）は、読み取り専用の子（確かめ役・検証役・審査役・監査役）だけ。書く子（`--write`）は拒まれる。専用ログインは `HOME=~/.config/bb-writ/agy-home` で、子は `--sandbox` の中で動き、対象・`/tmp` に書けず、書けるのは起動ごとの一時ディレクトリ（`TMPDIR`）だけで、ネットワークに出られない。対象がホームそのものかホームを含む場所なら、launcher は起動しない。Antigravity CLI で Gemini のモデルを使っているときの別系統は `claude`・`codex`・`grok`、Claude のモデルなら `codex`・`grok`・`agy`（既定のモデルは Gemini）。
+- **再開:** `agy -p … --conversation <conversation_id>`。launcher の続き（`--resume`）は、記録の会話を同じ一時ディレクトリで続ける。

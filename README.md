@@ -11,7 +11,7 @@ https://github.com/user-attachments/assets/dd9c669e-0d1e-4645-a631-ea70809b345a
 基本機能に要るもの。基本機能は、手元で調べる・直す・確かめて、手元のブランチに入れるまでの使い方。push・PR まで頼む場合と、`delegate`・`interrogate`・`reflect`・`playbook-eval` を使う場合は、[任意機能の準備](#任意機能の準備)も要る。
 
 - OS：Linux・macOS・WSL2。Windows のネイティブ環境（PowerShell など）は対象外。入口がファイルに書く前に実行する `scripts/work.py` が、Unix にしか無い `fcntl` を使うので動かない。読むだけの使い方も、ネイティブ環境では確かめていない。Windows では、WSL2 の中に CLI を入れて、その中で起動する。
-- CLI：Claude Code・Codex・Grok Build・Antigravity CLI（`agy`）のどれか 1 つ。bb-writ は、子（書く子・判定を任せる子）を Antigravity CLI で起動できない。Antigravity CLI の入口は、判定を任せる子を、ほかの CLI の専用ログインで起動する（[任意機能の準備](#任意機能の準備)）。
+- CLI：Claude Code・Codex・Grok Build・Antigravity CLI（`agy`）のどれか 1 つ。Antigravity CLI では、bb-writ は書く子を立てず、判定を任せる子だけを起動する（[任意機能の準備](#任意機能の準備)）。
 - Python：3.9 以上を `python3` で起動できること。標準ライブラリだけを使うので、パッケージは要らない。macOS では、Command Line Tools に付く `python3`（3.9）で足りる。
 - git：2.38 以上（`git --version`）。タスクの作業場所の一覧に 2.36、squash・rebase で統合した後の片付けの確認に 2.38 で入った機能を使う。macOS では、Command Line Tools に付く `git` がこれ以上なら足りる（macOS 15 の Command Line Tools は 2.39.5 と報告されているが、手元では確かめていない）。
 - GitHub CLI（`gh`、ログイン済み）：Issue・PR を名指しして頼むときと、push・PR などの外部操作の前にアカウントと書き込み権限を確かめるときに使う。gh が無いと、名指しした Issue・PR の本文とコメントを読めず、GitHub への外部操作はこの確かめで止まる。Issue・PR を名指しせずに、リポジトリを読む・手元で直すだけなら要らない。
@@ -207,7 +207,7 @@ push・PR まで頼む場合と `delegate`・`interrogate`・`reflect`・`playbo
 
 - push・PR だけなら、使っている CLI の専用ログインがあれば足りる。返す前の判定の子を、使っている CLI と同じ CLI で起動するため。Claude Code なら、下の dotenvx と、Linux・WSL2 では `bwrap`・`socat` も要る。
 - 手元の作業だけでも、実装を書く子に任せるには、使っている CLI の専用ログインが要る（Claude Code なら、上の項と同じく dotenvx と、Linux・WSL2 では `bwrap`・`socat` も）。無ければ、入口が自分で書く。
-- `interrogate` の別系統の審査役と、`playbook-eval`・`reflect` の別系統の読み手には、もう 1 つの CLI（Claude Code・Codex・Grok Build のどれか）とその専用ログインが要る。
+- `interrogate` の別系統の審査役と、`playbook-eval`・`reflect` の別系統の読み手には、もう 1 つの CLI（Claude Code・Codex・Grok Build・Antigravity CLI のどれか）とその専用ログインが要る。
 
 専用ログインが無いまま push・PR を頼むと、bb-writ は返す前の判定の子を起動できず、push・PR は拒否される。手元のブランチへの統合は、専用ログインが無いせいでその子を起動できなかった記録で通る。ただし、用意しかけた設定（`.env` はあるが、鍵の `.env.keys` や dotenvx が無い、など）で起動できなかった記録では通らないので、用意を終える。拒否の文と、子を起動できなかったときの返答に、この節が出てくる。用意したら、同じセッションでもう一度頼めばよい（bb-writ は子を起動するたびに専用ログインの置き場を見る）。Claude Code では、動いている指揮者に直接打つか、入口を呼び直す。
 
@@ -288,13 +288,22 @@ GROK_HOME=~/.config/bb-writ/grok-auth grok login
 
 Grok Build には、ログインの状態を見るコマンドが無い（`grok --help` の一覧で、ログインに関わるのは `login` と `logout` だけ。`grok usage` は、この使い方では「can't show your plan's usage here yet」で終わる）。`~/.config/bb-writ/grok-auth/auth.json` ができていればよい。認証が通らないと、子は「Not signed in」で終わる。そのときは同じコマンドでログインし直す。
 
+### Antigravity CLI の専用ログイン
+
+```sh
+mkdir -p -m 700 ~/.config/bb-writ ~/.config/bb-writ/agy-home
+env -u DBUS_SESSION_BUS_ADDRESS HOME=~/.config/bb-writ/agy-home agy
+```
+
+Antigravity CLI には、ログインの置き場を移す環境変数が無いので、`HOME` を付け替えて分ける。`env -u DBUS_SESSION_BUS_ADDRESS` は、トークンを OS の鍵束でなく `HOME` の下のファイルに置かせる（bb-writ の子は鍵束を使わない）。表示に従ってログインする。`~/.config/bb-writ/agy-home/.gemini/antigravity-cli/antigravity-oauth-token` ができていればよい。bb-writ の Antigravity CLI の子は、読み取り専用の子（判定を任せる子）だけ。
+
 呼び出し方の詳細は [`delegate` の手引き](skills/delegate/SKILL.md)にある。
 
 ### 場所ごとに使う CLI を絞る
 
 Git の設定 `bb-writ.hosts` に CLI の名前を並べると、bb-writ は子に任せる対象のディレクトリでこの設定を読み、並べた CLI の子だけを起動する。Git の設定なので、全体・リポジトリごと・ディレクトリごとに切り替えられる。
 
-値は `claude`・`codex`・`grok` を空白かカンマで区切って並べる。設定が無い場所では、どの CLI の子も起動する。値が空か、知らない名前を含むときは、その場所ではどの CLI の子も起動しない。
+値は `claude`・`codex`・`grok`・`agy` を空白かカンマで区切って並べる。設定が無い場所では、どの CLI の子も起動する。値が空か、知らない名前を含むときは、その場所ではどの CLI の子も起動しない。
 
 全体で Claude Code だけにするなら `git config --global bb-writ.hosts claude`、戻すなら `git config --global --unset bb-writ.hosts` を実行する。1 つのリポジトリだけなら、そのリポジトリの中で `--global` を付けずに実行する。
 
