@@ -1107,10 +1107,9 @@ def codex_refresh(a, home: Path) -> str | None:
     """写しを比べ、違えば、入れ直せるときは入れ直してから比べ直す。同じ・写しが無ければ None（起動する）。入れ直した後は、どの写しも
     違わず、その marketplace の写しが在るときだけ None。それ以外は理由（起動しない）。
     順序: 専用ログインのディレクトリそのものの flock を取る（設定・状態の置き場に新しいファイルを置かない。取れなければ排他なしで比べ、
-    違っても入れ直さない）→ 比べる → 違えば、専用ログインの Codex に登録を聞き（codex_registration）、その marketplace が手元の
-    ディレクトリで、その置き場が launcher 自身の置き場のときだけ、codex plugin add bb-writ@<marketplace> を 1 回（remove はしない。
-    remove は入れ直すまでプラグインを無くし、add だけで写しは置き換わる。marketplace upgrade もしない）→ 比べ直す → 排他を放す
-    （どの道筋でも、子を起動する前）。
+    違っても入れ直さない）→ 比べる → 違えば、専用ログインの Codex に登録を聞き（codex_registration）、登録が launcher 自身の置き場で
+    なければ下のとおり付け替えてから、codex plugin add bb-writ@<marketplace> を 1 回（plugin の remove はしない。remove は入れ直すまで
+    プラグインを無くし、add だけで写しは置き換わる。marketplace upgrade もしない）→ 比べ直す → 排他を放す（どの道筋でも、子を起動する前）。
     比べから入れ直しまでを 1 つの排他の下に置くのは、ほかの launcher の add の途中の写しを読まないためと、同時の 2 つの add の片方が
     失敗しうるため（Codex 自身は flock を取らない）。
     登録が "other"（GitHub から入れた marketplace、別の checkout、作業場所）で、launcher の置き場の marketplace の名前が写しの
