@@ -1034,12 +1034,10 @@ def codex_stale_copy(home: Path) -> tuple[str, str, str] | None:
             mp = copy.parent.parent.name
             return (mp, f"専用ログインの Codex の bb-writ の写し {copy} が、この bb-writ（{root}）と違う（{', '.join(diff[:3])}"
                         f"{' など' if len(diff) > 3 else ''}）。子は古い写しのスキルで動くので起動しない",
-                    f"入れ直す: CODEX_HOME={home} codex plugin add bb-writ@{mp}"
-                    f"（GitHub から入れた marketplace なら、先に CODEX_HOME={home} codex plugin marketplace upgrade {mp}。"
-                    f"手元のディレクトリで登録した marketplace では upgrade は要らず、エラーになる）。launcher が自分で入れ直すのは、"
-                    f"専用ログインの Codex で、その marketplace が手元のディレクトリで登録してあり、その置き場がこの bb-writ のときだけ。"
-                    f"写しは marketplace に登録した置き場から作られるので、この bb-writ がその置き場と別の場所（作業場所など）にあれば、"
-                    f"入れ直しても一致しない（統合してから入れ直す）")
+                    f"入れ直す: CODEX_HOME={home} codex plugin marketplace remove {mp}、CODEX_HOME={home} codex plugin marketplace add "
+                    f"{root}、CODEX_HOME={home} codex plugin add bb-writ@{mp} の順に実行する（marketplace の登録をこの bb-writ の置き場に"
+                    f"付け替える。写しは登録した置き場から作られる）。launcher は、専用ログインの Codex が答えた登録を読めて、この bb-writ の"
+                    f" marketplace の名前が {mp} のときは、自分で付け替えて入れ直す")
     return None
 
 
@@ -1060,13 +1058,14 @@ def codex_plugin(home: Path, *args: str) -> tuple[int | None, str, str, str]:
     return code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), result
 
 
-def codex_registration(home: Path, mp: str) -> tuple[bool, str]:
+def codex_registration(home: Path, mp: str) -> tuple[str, str, dict | None]:
     """専用ログインの Codex に、marketplace mp の登録を聞く（codex plugin marketplace list --json。0.171.0 の形）。
-    (この launcher が入れ直してよいか, 理由に足す句)。入れ直してよいのは、marketplaces の中の name が mp と等しい項目の
-    marketplaceSource が、sourceType = "local" で、source が文字列で、絶対パスで、道筋を解くと launcher 自身の置き場と等しいとき
-    （親・子・前方一致は等しくない。symlink を通る綴りでも、解いて同じなら等しい）。答えを使うのは、終了コードが 0 で、標準出力を
-    この形で読めたときだけ。それ以外（起動できない・上限で止めた・0 以外で終わった・JSON でない・形が違う）は、登録を確かめられ
-    なかったものとして、入れ直さない。同じ名前の項目が 2 つ並べば、最初の 1 つで決める（専用ログインで信頼したプロジェクトの
+    (登録の種類, 理由に足す句, Codex が答えた marketplaceSource)。種類は 3 つ。"ours" は、marketplaces の中の name が mp と等しい
+    項目の marketplaceSource が、sourceType = "local" で、source が絶対パスで、道筋を解くと launcher 自身の置き場と等しいとき
+    （親・子・前方一致は等しくない。symlink を通る綴りでも、解いて同じなら等しい）。"other" は、その項目を読めたが "ours" でないとき
+    （GitHub から入れた marketplace、別の checkout、作業場所など）。"unknown" は、その項目が無いか、答えを読めないとき。答えを使うのは、
+    終了コードが 0 で、標準出力をこの形で読めたときだけ。それ以外（起動できない・上限で止めた・0 以外で終わった・JSON でない・
+    形が違う）は "unknown"。同じ名前の項目が 2 つ並べば、最初の 1 つで決める（専用ログインで信頼したプロジェクトの
     .codex/config.toml の marketplace も並び、bb-writ が 2 つ並んだ。0.171.0）。"""
     code, out, err, result = codex_plugin(home, "marketplace", "list", "--json")
     try:
@@ -1082,16 +1081,26 @@ def codex_registration(home: Path, mp: str) -> tuple[bool, str]:
                 raise TypeError("marketplaceSource")
     except (ValueError, KeyError, TypeError):
         tail = (out + err).strip()[-300:]
-        return False, (f"launcher は marketplace の登録を確かめられなかったので、入れ直さない（CODEX_HOME={home} codex plugin marketplace "
-                       f"list --json が {result}。出力の末尾: {tail or 'なし'}）")
+        return "unknown", (f"launcher は marketplace の登録を確かめられなかったので、入れ直さない（CODEX_HOME={home} codex plugin marketplace "
+                           f"list --json が {result}。出力の末尾: {tail or 'なし'}）"), None
     if entry is None:
-        return False, f"専用ログインの Codex の答えに、marketplace {mp} の登録が無い"
+        return "unknown", f"専用ログインの Codex の答えに、marketplace {mp} の登録が無い", None
     kind, where = source["sourceType"], source["source"]
     try:
         ours = kind == "local" and os.path.isabs(where) and Path(where).resolve() == Path(__file__).resolve().parents[1]
     except (OSError, RuntimeError, ValueError):  # 解けない道筋（symlink の輪・NUL）
         ours = False
-    return ours, f"専用ログインの Codex が答えた marketplace {mp} の登録は sourceType = {json.dumps(kind, ensure_ascii=False)}、source = {json.dumps(where, ensure_ascii=False)}"
+    said = f"専用ログインの Codex が答えた marketplace {mp} の登録は sourceType = {json.dumps(kind, ensure_ascii=False)}、source = {json.dumps(where, ensure_ascii=False)}"
+    return ("ours" if ours else "other"), said, {"sourceType": kind, "source": where}
+
+
+def own_marketplace_name(root: Path) -> str | None:
+    """launcher の置き場の .claude-plugin/marketplace.json の name。読めなければ None（付け替えない）。"""
+    try:
+        name = json.loads((root / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))["name"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return name if isinstance(name, str) else None
 
 
 def codex_refresh(a, home: Path) -> str | None:
@@ -1104,6 +1113,12 @@ def codex_refresh(a, home: Path) -> str | None:
     （どの道筋でも、子を起動する前）。
     比べから入れ直しまでを 1 つの排他の下に置くのは、ほかの launcher の add の途中の写しを読まないためと、同時の 2 つの add の片方が
     失敗しうるため（Codex 自身は flock を取らない）。
+    登録が "other"（GitHub から入れた marketplace、別の checkout、作業場所）で、launcher の置き場の marketplace の名前が写しの
+    marketplace と同じなら、add の前に codex plugin marketplace remove <mp> → codex plugin marketplace add <launcher の置き場> で登録を
+    付け替える（同じ名前で別の登録元を add すると、Codex は remove を求めて拒む。0.174.0）。a.codex_marketplace_moved に、元の登録と
+    remove・add の終了コードを載せる。どちらかが 0 以外なら、add を実行せずに止める（marketplace の add が落ちたときは、登録が外れた
+    ままなので、手で登録し直すコマンドを付ける）。付け替えは、利用者が専用ログインの Codex に GitHub から入れた marketplace を、
+    launcher の置き場を指す手元の登録に置き換える（launcher が替われば、次に違ったときに、また付け替える）。
     add を実行したら a.codex_plugin_add に marketplace と終了コード（上限で止めた・起動できなかったら None）を載せる。add の成否は
     終了コードでなく、比べ直しで決める。入れ直しても違うときの理由には手の案内を付けず（同じコマンドを勧めない）、入れ直しの後に
     写しが無いときは付ける（後の起動は、写しの無い子を起動するため）。
@@ -1133,9 +1148,24 @@ def codex_refresh(a, home: Path) -> str | None:
         mp, about, manual = stale
         if lost is not None:
             return f"{about}。{manual}。専用ログインの置き場 {home} の排他を取れないので、launcher は入れ直さない（{lost!r}）"
-        ours, said = codex_registration(home, mp)
-        if not ours:
+        kind, said, source = codex_registration(home, mp)
+        if kind == "unknown":
             return f"{about}。{manual}。{said}"
+        if kind == "other":
+            root = Path(__file__).resolve().parents[1]
+            if own_marketplace_name(root) != mp:
+                return (f"{about}。{manual}。{said}。この bb-writ（{root}）の marketplace の名前が {mp} でないので、launcher は付け替えない"
+                        "（付け替えると別の名前で登録される）")
+            a.codex_marketplace_moved = {"marketplace": mp, "from": source, "to": str(root), "remove": None, "add": None}
+            for step, args in (("remove", ("marketplace", "remove", mp)), ("add", ("marketplace", "add", str(root)))):
+                code, out, err, result = codex_plugin(home, *args)
+                a.codex_marketplace_moved[step] = code
+                if code != 0:
+                    tail = (out + err).strip()[-300:]
+                    gone = (f"。登録は外れたままなので、手で登録し直す: CODEX_HOME={home} codex plugin marketplace add {root}、"
+                            f"CODEX_HOME={home} codex plugin add bb-writ@{mp}") if step == "add" else ""
+                    return (f"{about}。{said}。launcher は登録をこの bb-writ の置き場に付け替えようとしたが、CODEX_HOME={home} codex "
+                            f"plugin {' '.join(args)} が {result}（出力の末尾: {tail or 'なし'}）{gone}")
         a.codex_plugin_add = {"marketplace": mp, "exit": None}
         code, out, err, result = codex_plugin(home, "add", f"bb-writ@{mp}")
         a.codex_plugin_add["exit"] = code
@@ -2593,6 +2623,7 @@ def launch_main(ap: Parser) -> int:
     a = ap.parse_args()
     a.session, a.grok_home, a.codex_turns, a.prev_head, a.scratch, a.history = None, None, 0, None, None, []
     a.codex_plugin_add = None
+    a.codex_marketplace_moved = None
     if a.resume:
         try:
             prev = obj(json.loads((a.resume / "record.json").read_text(encoding="utf-8")))
@@ -2755,6 +2786,8 @@ def launch_main(ap: Parser) -> int:
         prep = [f"起動の前の準備ができない: {e!r}"[:300], f"詳細: {launcher_error(out_dir)}"]
     if a.codex_plugin_add is not None:
         rec["codex_plugin_add"] = a.codex_plugin_add
+    if a.codex_marketplace_moved is not None:
+        rec["codex_marketplace_moved"] = a.codex_marketplace_moved
     t0, stop = time.monotonic(), {}  # 所要時間は、時間切れの期限と同じ単調時計で測る（WSL2 の壁時計は約 35 秒ごとに約 2.3 秒飛び、所要時間が延びた）
     if prep:
         rec.update(status="failed", problems=prep)

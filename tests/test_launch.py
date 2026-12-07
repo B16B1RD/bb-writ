@@ -72,6 +72,27 @@ FAKE_CODEX = textwrap.dedent(r'''
             if _list == "answer-hang":  # 答えを出してから終わらない（上限で止められる）
                 _wait()
             sys.exit(1 if _list == "answer-fail" else 0)  # answer-fail: 答えを出してから 1 で終わる
+        if sys.argv[2:4] in (["marketplace", "remove"], ["marketplace", "add"]):  # 0.174.0 の動き。失敗は FAKE_MOVE で選ぶ
+            _step, _arg = sys.argv[3], sys.argv[4]
+            if os.environ.get("FAKE_MOVE") == _step + "-fail":
+                print(f"Error: fake marketplace {_step} failure", file=sys.stderr)
+                sys.exit(1)
+            _cfg = _config()
+            if _step == "remove":
+                _new = re.sub(r"^\[marketplaces\." + re.escape(_arg) + r"\]\n(?:[^\[\n].*\n)*", "", _cfg, flags=re.M)
+                if _new == _cfg:
+                    print(f"Error: marketplace `{_arg}` is not configured", file=sys.stderr)
+                    sys.exit(1)
+            else:
+                _name = json.load(open(os.path.join(_arg, ".claude-plugin", "marketplace.json"), encoding="utf-8"))["name"]
+                if re.search(r"^\[marketplaces\." + re.escape(_name) + r"\]$", _cfg, re.M):
+                    print(f"Error: marketplace '{_name}' is already added from a different source; remove it before adding this source",
+                          file=sys.stderr)
+                    sys.exit(1)
+                _new = f'[marketplaces.{_name}]\nsource_type = "local"\nsource = {json.dumps(_arg)}\n\n' + _cfg
+            os.makedirs(_home, exist_ok=True)
+            open(os.path.join(_home, "config.toml"), "w", encoding="utf-8").write(_new)
+            sys.exit(0)
         _how = os.environ.get("FAKE_ADD", "replace")
         _mp = sys.argv[3].split("@", 1)[1] if len(sys.argv) > 3 and "@" in sys.argv[3] else ""
         _base = os.path.join(_home, "plugins", "cache", _mp)
@@ -8600,8 +8621,8 @@ launch.claude_reads = claude_reads
                 self.assertEqual(rc, 2, rec)
                 self.assertFalse(self.args_file.exists(), "古い写しのまま偽の codex が呼ばれた")
                 self.assertIn(path, rec["problems"][0])
-                for sub in (f"codex plugin marketplace upgrade {mp}", f"codex plugin add bb-writ@{mp}",
-                            "統合してから入れ直す"):  # 作業場所の launcher では入れ直しても一致しないことも示す
+                for sub in (f"codex plugin marketplace remove {mp}", f"codex plugin marketplace add {ROOT.resolve()}",
+                            f"codex plugin add bb-writ@{mp}"):  # 手で入れ直すのは、登録をこの bb-writ の置き場に付け替えてから
                     self.assertIn(sub, rec["problems"][0])
                 self.assertNotIn(f"codex plugin remove bb-writ@{mp}", rec["problems"][0])  # remove は写しと設定を消す。add だけで置き換わる
 
@@ -8711,29 +8732,16 @@ launch.claude_reads = claude_reads
                 self.assertEqual((p.returncode, rec["status"]), (0, "ok"), rec)
                 self.assertEqual(self.plugin_changes(), [["plugin", "add", "bb-writ@bb-writ"]], "同じ置き場なのに入れ直さない")
 
-    def test_a_stale_codex_copy_is_not_reinstalled_unless_its_marketplace_is_this_launchers_local_directory(self):
-        # 入れ直しても launcher と一致しない（GitHub から入れた、作業場所の launcher）か、Codex の答えを読めないときは、入れ直さずに止め、
-        # 手で入れ直すコマンド（add だけ）を示す。どの条件が外れたか（Codex が答えた登録、読めなかった訳）も示す
+    def test_a_stale_codex_copy_is_not_reinstalled_when_its_registration_cannot_be_read(self):
+        # Codex の答えに写しの marketplace の登録が無いか、答えを読めないときは、付け替えも入れ直しもせずに止め、
+        # 手で付け替えて入れ直すコマンドを示す。どの条件が外れたか（登録が無い、読めなかった訳）も示す
         ok = self.local_marketplace()
 
         def listed(source):  # 古い写しの marketplace の項目の marketplaceSource を差し替えた答え
             return "out:" + json.dumps({"marketplaces": [{"name": "bb-writ", "root": str(ROOT), "marketplaceSource": source}]})
         unread = "登録を確かめられなかった"
-        # 互いを指す symlink。resolve() は、3.9・3.11・3.12 では RuntimeError（Symlink loop）を出し、3.13 では例外を出さない
-        # （3.9.25・3.11.14・3.12.12・3.13.11 で確かめた）。どちらでも、同じ結果（unavailable、add なし）になる
-        loop = Path(self.tmp.name) / "loop-a"
-        loop.symlink_to(Path(self.tmp.name) / "loop-b")
-        (Path(self.tmp.name) / "loop-b").symlink_to(loop)
         cases = [  # (場面, 専用ログインの config.toml, テストのホームの .codex/config.toml, 偽の一覧の動き, 理由に在る句)
             ("config.toml が無い（一覧が空）", None, None, "", ["登録が無い"]),
-            ("sourceType が git", self.local_marketplace(source_type="git"), None, "", ['sourceType = "git"', json.dumps(str(ROOT))]),
-            ("source が別のディレクトリ", self.local_marketplace(source=self.cwd), None, "", ['sourceType = "local"', json.dumps(str(self.cwd))]),
-            ("source が launcher の置き場の親", self.local_marketplace(source=ROOT.parent), None, "", []),
-            ("source が launcher の置き場の下", self.local_marketplace(source=ROOT / "skills"), None, "", []),
-            ("source が相対パス", self.local_marketplace(source="."), None, "", []),  # launcher は launcher の置き場で起こす
-            ("source が NUL を含む（解けない道筋）", self.local_marketplace(source=f"{ROOT}\0"), None, "", []),
-            ("source が symlink の輪", self.local_marketplace(source=loop), None, "", []),
-            ("条件を満たすのは別の名前の項目", self.local_marketplace(source_type="git") + "\n" + self.local_marketplace("mine"), None, "", []),
             ("条件を満たすのは名前が前方一致する項目（bb-writ-dev）", self.local_marketplace("bb-writ-dev"), None, "", ["登録が無い"]),
             ("条件を満たすのはテストのホームの .codex/config.toml", None, ok, "", ["登録が無い"]),
             ("一覧が 1 で終わる", ok, None, "fail", [unread, "failed to load marketplace(s)"]),
@@ -8768,9 +8776,77 @@ launch.claude_reads = claude_reads
                 self.assertFalse(self.args_file.exists(), "古い写しのまま codex exec が呼ばれた")
                 self.assertNotIn("codex_plugin_add", self.saved_record(rec))
                 why = rec["problems"][0]
-                for sub in ["codex plugin add bb-writ@bb-writ", "codex plugin marketplace upgrade bb-writ", "統合してから入れ直す", *said]:
+                for sub in ["codex plugin add bb-writ@bb-writ", "codex plugin marketplace remove bb-writ", "codex plugin marketplace add", *said]:
                     self.assertIn(sub, why)
                 self.assertNotIn("codex plugin remove", why)
+
+    def test_a_stale_copy_registered_from_elsewhere_is_moved_to_this_launcher_and_reinstalled(self):
+        # README の手順どおり GitHub から入れた marketplace では、launcher（Claude Code に入れた bb-writ の置き場で動く）が自分で入れ直せず、
+        # リリースのたびに Codex の子が起動を拒まれた。登録を読めて、この bb-writ の marketplace の名前が同じなら、launcher が登録を
+        # この bb-writ の置き場に付け替えて（remove → add。同じ名前で別の登録元を add すると Codex は拒む。0.174.0）入れ直し、起動する
+        root = str(ROOT.resolve())
+        loop = Path(self.tmp.name) / "loop-a"  # 互いを指す symlink（解けない道筋も、読めた登録なので付け替える）
+        loop.symlink_to(Path(self.tmp.name) / "loop-b")
+        (Path(self.tmp.name) / "loop-b").symlink_to(loop)
+        cases = [  # (場面, 専用ログインの config.toml, Codex が答える元の登録)
+            ("GitHub から入れた marketplace", self.local_marketplace(source="https://github.com/B16B1RD/bb-writ.git", source_type="git"),
+             {"sourceType": "git", "source": "https://github.com/B16B1RD/bb-writ.git"}),
+            ("別のディレクトリ（作業場所・別の checkout）", self.local_marketplace(source=self.cwd), {"sourceType": "local", "source": str(self.cwd)}),
+            ("launcher の置き場の親", self.local_marketplace(source=ROOT.parent), {"sourceType": "local", "source": str(ROOT.parent)}),
+            ("相対パス", self.local_marketplace(source="."), {"sourceType": "local", "source": "."}),
+            ("symlink の輪", self.local_marketplace(source=loop), {"sourceType": "local", "source": str(loop)}),
+            ("別の名前の項目が並ぶ", self.local_marketplace(source_type="git") + "\n" + self.local_marketplace("mine"),
+             {"sourceType": "git", "source": str(ROOT)}),
+        ]
+        for name, config, before in cases:
+            with self.subTest(name):
+                home = self.reset_codex_login()
+                self.stale_codex_copy()
+                (home / "config.toml").write_text(config)
+                rc, rec = self.run_launch("codex")
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                self.assertEqual([c["argv"] for c in self.plugin_calls()],
+                                 [self.LIST, ["plugin", "marketplace", "remove", "bb-writ"], ["plugin", "marketplace", "add", root],
+                                  ["plugin", "add", "bb-writ@bb-writ"]], "登録を聞き、付け替え、入れ直す")
+                for c in self.plugin_calls():
+                    self.assertEqual(Path(c["CODEX_HOME"] or "/").resolve(), home.resolve(), " ".join(c["argv"]) + " の CODEX_HOME が専用ログインでない")
+                self.assertEqual(self.saved_record(rec).get("codex_marketplace_moved"),
+                                 {"marketplace": "bb-writ", "from": before, "to": root, "remove": 0, "add": 0}, "record.json")
+                self.assertEqual(self.saved_record(rec).get("codex_plugin_add"), {"marketplace": "bb-writ", "exit": 0}, "record.json")
+                self.assertIn(f'[marketplaces.bb-writ]\nsource_type = "local"\nsource = {json.dumps(root)}', (home / "config.toml").read_text())
+                self.assertTrue(self.args_file.exists(), "付け替えて入れ直した後に codex exec が呼ばれていない")
+                # 次の起動は、付け替えた登録（launcher 自身の置き場）のまま、比べるだけで起動する
+                Path(str(self.args_file) + ".plugin").unlink()
+                rc, rec = self.run_launch("codex")
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                self.assertEqual(self.plugin_calls(), [], "一致した写しに codex plugin が呼ばれた")
+
+    def test_a_stale_copy_is_not_moved_when_the_names_differ_or_a_step_fails(self):
+        # この bb-writ の marketplace の名前が写しの marketplace と違えば、付け替えると別の名前で登録されるので、付け替えない。
+        # remove が落ちれば add を呼ばずに止め、marketplace の add が落ちれば、登録が外れたままなので手で登録し直すコマンドを示す。
+        # どちらも codex plugin add は呼ばず、子を起動しない
+        git = {"sourceType": "git", "source": "https://github.com/B16B1RD/bb-writ.git"}
+        root = str(ROOT.resolve())
+        for name, mp, fake, moved, said in (
+                ("名前が違う marketplace", "mine", None, None, "marketplace の名前が mine でない"),
+                ("remove が落ちる", "bb-writ", "remove-fail", {"marketplace": "bb-writ", "from": git, "to": root, "remove": 1, "add": None},
+                 "fake marketplace remove failure"),
+                ("marketplace の add が落ちる", "bb-writ", "add-fail", {"marketplace": "bb-writ", "from": git, "to": root, "remove": 0, "add": 1},
+                 "手で登録し直す: ")):
+            with self.subTest(name):
+                home = self.reset_codex_login()
+                self.stale_codex_copy(mp)
+                (home / "config.toml").write_text(self.local_marketplace(mp, source=git["source"], source_type="git"))
+                rc, rec = self.run_launch("codex", env_extra={"FAKE_MOVE": fake} if fake else None)
+                self.assertEqual((rc, rec["status"]), (2, "unavailable"), rec)
+                self.assertEqual(self.plugin_changes(), [], "付け替えられないのに codex plugin add が呼ばれた")
+                self.assertFalse(self.args_file.exists(), "古い写しのまま codex exec が呼ばれた")
+                self.assertEqual(self.saved_record(rec).get("codex_marketplace_moved"), moved, "record.json")
+                self.assertNotIn("codex_plugin_add", self.saved_record(rec))
+                self.assertIn(said, rec["problems"][0])
+                if fake == "add-fail":
+                    self.assertNotIn("[marketplaces.bb-writ]", (home / "config.toml").read_text(), "偽の remove が登録を外していない")
+                    self.assertIn(f"codex plugin marketplace add {root}", rec["problems"][0].split("手で登録し直す: ", 1)[1])
 
     def test_no_reinstall_when_codex_cannot_start(self):
         # codex を起動できない（OSError）ときも、failed でなく unavailable で、登録を確かめられなかった訳を示す
@@ -8950,20 +9026,17 @@ launch.claude_reads = claude_reads
         # 並んだ。0.171.0）。launcher は最初の 1 つで決める
         local = {"name": "bb-writ", "root": str(ROOT), "marketplaceSource": {"sourceType": "local", "source": str(ROOT)}}
         git = {"name": "bb-writ", "root": str(ROOT), "marketplaceSource": {"sourceType": "git", "source": "https://example.invalid/bb-writ.git"}}
-        for name, items, started in (("最初が git、2 つ目が条件を満たす項目", [git, local], False),
-                                     ("最初が条件を満たす項目、2 つ目が git", [local, git], True)):
+        for name, items, moved in (("最初が git、2 つ目が条件を満たす項目", [git, local], True),
+                                   ("最初が条件を満たす項目、2 つ目が git", [local, git], False)):
             with self.subTest(name):
                 home = self.reset_codex_login()
                 self.stale_codex_copy()
                 (home / "config.toml").write_text(self.local_marketplace())  # 偽の add が写しを組む出所
                 rc, rec = self.run_launch("codex", env_extra={"FAKE_LIST": "out:" + json.dumps({"marketplaces": items})})
-                if started:
-                    self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
-                    self.assertEqual(self.plugin_changes(), [["plugin", "add", "bb-writ@bb-writ"]], "最初の項目が条件を満たすのに入れ直さない")
-                    continue
-                self.assertEqual((rc, rec["status"]), (2, "unavailable"), rec)
-                self.assertEqual(self.plugin_changes(), [], "最初の項目が git なのに codex plugin add が呼ばれた")
-                self.assertIn('sourceType = "git"', rec["problems"][0])
+                self.assertEqual((rc, rec["status"]), (0, "ok"), rec)
+                self.assertEqual(self.plugin_changes(), [["plugin", "add", "bb-writ@bb-writ"]], "入れ直しが 1 回でない")
+                self.assertEqual("codex_marketplace_moved" in self.saved_record(rec), moved,
+                                 "最初の項目が git なら付け替え、条件を満たすなら付け替えない")
 
     def test_a_reinstall_runs_codex_plugin_with_stdin_closed(self):
         # 一覧と add は、標準入力を閉じて（/dev/null で）起こす。launcher の標準入力をパイプにして起こし、継いだ標準入力が

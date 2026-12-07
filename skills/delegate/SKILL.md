@@ -87,7 +87,7 @@ python3 <launch.py> --resume <前の記録の out> --prompt-file <続きの依�
 - **launcher の書く子:** `--add-dir` で渡すのは、作業場所の記録と、Git の共通ディレクトリのうち commit に要る `objects`・自分のブランチの ref と reflog・その worktree の管理ディレクトリだけ（共通の `config`・`hooks`・`main` には書けない）。
 - **非対話実行:** `codex exec --json -m <model> -c model_reasoning_effort="<effort>" [-s read-only|workspace-write|danger-full-access] [-C <dir>] [--add-dir <dir>] "<依頼>" < /dev/null`。stdin を閉じないと入力を待ち続ける。承認を Codex 自身の自動レビューに任せるなら `--approve-for-me`（`-s` と併用できない）。sandbox の中でネットワークが要るなら `-c sandbox_workspace_write.network_access=true`。構造化した結果は `--output-schema <file>`。利用者の設定と AGENTS を切るなら `--ignore-user-config`・`--ignore-rules`。Git 管理外なら `--skip-git-repo-check`。launcher の読み取り専用の子は権限の profile で起動するので、`-s` を一緒に渡さない。
 - **再開:** `codex exec resume <SESSION_ID>`（`--last` で直前）。`resume` は `-C`・`--add-dir`・`--approve-for-me` を受けないので、`exec` の引数を `exec` の側に置き、依頼の前に `resume <id>` を挟む。
-- **プラグイン:** `codex plugin marketplace add <このリポジトリの絶対パス>` → `codex plugin add bb-writ@bb-writ`。写しは bb-writ を更新しても自分では新しくならない。launcher は起動の前に専用ログインの写しを自分と中身で比べ、違えば、marketplace が launcher 自身の置き場のときだけ自分で入れ直す（記録の `codex_plugin_add`）。そうでなければ `unavailable` で、理由に出る手で入れ直すコマンドを実行してから立て直す（作業場所の launcher では、統合してから）。入れ直しても違えば、理由の add の出力から原因を直す。
+- **プラグイン:** `codex plugin marketplace add <このリポジトリの絶対パス>` → `codex plugin add bb-writ@bb-writ`。写しは bb-writ を更新しても自分では新しくならない。launcher は起動の前に専用ログインの写しを自分と中身で比べ、違えば自分で入れ直す（記録の `codex_plugin_add`）。marketplace の登録が launcher 自身の置き場でなければ（GitHub から入れた、別の checkout、作業場所）、先に登録を launcher 自身の置き場に付け替える（記録の `codex_marketplace_moved`）。登録を読めないか、名前が違うか、付け替えが落ちたときは `unavailable` で、理由に出る手のコマンドを実行してから立て直す。入れ直しても違えば、理由の add の出力から原因を直す。
 
 ## Grok Build
 

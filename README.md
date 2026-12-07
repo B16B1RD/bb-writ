@@ -277,7 +277,7 @@ CODEX_HOME=~/.config/bb-writ/codex-home codex login
 
 この専用ログインに bb-writ を入れるかは任意。入れると、子のスキルの一覧に bb-writ が出る。入れるときは、[インストール](#codex)の 2 つのコマンドの先頭に `CODEX_HOME=~/.config/bb-writ/codex-home` を付けて実行する。
 
-入れた写しは、bb-writ を更新しても自分では新しくならない。写しが起動する側の bb-writ と中身で違うと、bb-writ は自分で入れ直してから起動するか、起動せずに入れ直すコマンドを示す。どちらになるかの条件は [`delegate`](skills/delegate/SKILL.md) の「Codex」の「プラグイン」にある（入れ直しのコマンドは Codex CLI 0.171.0 で確かめた）。
+入れた写しは、bb-writ を更新しても自分では新しくならない。写しが起動する側の bb-writ と中身で違うと、bb-writ は自分で入れ直してから起動する。このとき、専用ログインの marketplace の登録を、起動する側の bb-writ の置き場に付け替える。GitHub から入れた登録も、手元のディレクトリの登録に置き換わる。登録を読めないときなどは、起動せずに入れ直すコマンドを示す。条件は [`delegate`](skills/delegate/SKILL.md) の「Codex」の「プラグイン」にある（付け替えと入れ直しのコマンドは Codex CLI 0.174.0 で確かめた）。
 
 ### Grok Build の専用ログイン
 
