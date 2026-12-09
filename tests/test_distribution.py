@@ -258,7 +258,9 @@ class TestSkills(unittest.TestCase):
         直さない指摘と害を示せない発見は候補にしない。Issue の目的の文に当たるだけの、まだ起きていない入力の指摘も害で決め、
         この変更が足したものへの指摘は、外すか狭めて完了の条件を満たせるならそうする（検証役の指摘を Issue の目的の文で受け、
         足した仕組みを直すたびに次の指摘が付き、人のレビューもその仕組みに付いた）。扱いは決まった順で決め、指摘の前提と案や利用者の問い返しで
-        結論を動かさない（PR のレビューの指摘の前提を確かめずに採り、利用者に問い返されると理由を示さずに逆の結論へ移った）。目印の句が在ることだけを見る。読んだモデルが従うかは見ない。"""
+        結論を動かさない（PR のレビューの指摘の前提を確かめずに採り、利用者に問い返されると理由を示さずに逆の結論へ移った）。この変更が足したものを
+        普段の形で使って起きる状態は、まだ起きていない入力に数えず、そこで変更の前には通っていた検査が落ちることを関門に数えない（足したサンプルのテストが残す
+        キャッシュで既存の検査が落ちると監査役が再現したのに、起きてから直すとして届けた）。目印の句が在ることだけを見る。読んだモデルが従うかは見ない。"""
         conduct = (ROOT / "skills" / "conduct" / "SKILL.md").read_text(encoding="utf-8")
         interrogate = (ROOT / "skills" / "interrogate" / "SKILL.md").read_text(encoding="utf-8")
         deliver = (ROOT / "skills" / "playbook-deliver" / "SKILL.md").read_text(encoding="utf-8")
@@ -276,7 +278,9 @@ class TestSkills(unittest.TestCase):
                 ("conduct", conduct, "指摘の前提（コード・文書についての主張）と直し方の案は、実物で確かめるまで採らない"),
                 ("conduct", conduct, "問い返しは決め直す合図で、答えの向きではない"),
                 ("interrogate", interrogate, "依頼や Issue の目的の文がその入力に当たると読めても、完了の条件に書かれていなければ、ここに入る"),
-                ("playbook-verify", verify, "まだ起きていない入力の指摘のうち `interrogate` の 5 の (b) に当たらないもの")):
+                ("playbook-verify", verify, "まだ起きていない入力の指摘のうち `interrogate` の 5 の (b) に当たらないもの"),
+                ("interrogate", interrogate, "この変更が足したもの（コード・テスト・サンプル・手順）を普段の形で使って起きる状態"),
+                ("interrogate", interrogate, "変更の前の同じ作業では通っていたリポジトリの検査が正しい作業のまま落ちるなら、落ちることを気付ける関門に数えず (b) にする")):
             self.assertIn(mark, text, f"skills/{path}/SKILL.md に「{mark}」が無い")
 
     def test_delegate_says_a_refused_launch_leaves_a_rejected_record_to_wait_on(self):
