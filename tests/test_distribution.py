@@ -253,35 +253,35 @@ class TestSkills(unittest.TestCase):
 
 
     def test_findings_are_taken_by_harm_and_only_harm_paths_become_candidates(self):
-        """正しいが支障の無い指摘を直し、直した差分に次の指摘が付いて、指摘と直しの周が終わらなかった。
-        Issue に回しても、移った先で同じ周が起きた。指摘は害で受け、まだ起きていない入力の指摘は経路・壊れるもの・関門で決め、
-        直さない指摘と害を示せない発見は候補にしない。Issue の目的の文に当たるだけの、まだ起きていない入力の指摘も害で決め、
-        この変更が足したものへの指摘は、外すか狭めて完了の条件を満たせるならそうする（検証役の指摘を Issue の目的の文で受け、
-        足した仕組みを直すたびに次の指摘が付き、人のレビューもその仕組みに付いた）。扱いは決まった順で決め、指摘の前提と案や利用者の問い返しで
-        結論を動かさない（PR のレビューの指摘の前提を確かめずに採り、利用者に問い返されると理由を示さずに逆の結論へ移った）。この変更が足したものを
-        普段の形で使って起きる状態は、まだ起きていない入力に数えず、そこで変更の前には通っていた検査が落ちることを関門に数えない（足したサンプルのテストが残す
-        キャッシュで既存の検査が落ちると監査役が再現したのに、起きてから直すとして届けた）。目印の句が在ることだけを見る。読んだモデルが従うかは見ない。"""
+        """指摘は、範囲の中かと、直さないと今の内容のまま誰が何で困るかを確かめた事実で示せるかの 2 つの問いだけで決める。
+        正しいが支障の無い指摘を直し、直した差分に次の指摘が付いて周が終わらなかった。そこで害の分類（まだ起きていない入力・経路・
+        関門）と、足したものは害の大きさを問わず外すか狭める順を足したが、足したサンプルが読者に毎回余分な取得をさせる指摘を
+        「まだ起きていない入力」で退け（人のレビューで同じ指摘が出た）、仮定の入力でしか困らない指摘を「狭める」として直した。
+        足したものを普段の形で使って起きることは「今」に入れ、仮定の入力は気付けないか戻せない害だけを直し、外すか狭めるのは
+        直すと決めた後の直し方にする。困る人を示せない発見は候補にしない。前提と案は実物で確かめ、問い返しで結論を動かさない。
+        目印の句が在ることと、退いた句が無いことだけを見る。読んだモデルが従うかは見ない。"""
         conduct = (ROOT / "skills" / "conduct" / "SKILL.md").read_text(encoding="utf-8")
         interrogate = (ROOT / "skills" / "interrogate" / "SKILL.md").read_text(encoding="utf-8")
         deliver = (ROOT / "skills" / "playbook-deliver" / "SKILL.md").read_text(encoding="utf-8")
         verify = (ROOT / "skills" / "playbook-verify" / "SKILL.md").read_text(encoding="utf-8")
         for path, text, mark in (
-                ("conduct", conduct, "正しいだけの指摘は直さない。まだ起きていない入力の指摘は、その (b) の経路・壊れるもの・関門で決める"),
-                ("conduct", conduct, "Important でない指摘は、直さず Issue の候補にも回さず、確かめた事実（経路・壊れるもの・関門）だけで理由を書いて閉じ"),
-                ("conduct", conduct, "害の経路を示せないものを候補にすると、移った先で同じ指摘の周が起きるので、候補にせず閉じる"),
+                ("conduct", conduct, "扱いは次の 2 つの問いだけで決め"),
+                ("conduct", conduct, "直さないと、今の内容のまま誰が何で困るかを、確かめた事実で 1 つ示せるか"),
+                ("conduct", conduct, "この変更が足したもの（コード・設定・テスト・サンプル・手順）を普段の形で使って起きることが入る"),
+                ("conduct", conduct, "困るのが仮定の入力でも、起きたときに気付けないか戻せない害なら直す。この害は、データ・記録を失う、認証情報・権限の関門に触れる、公開した後に露出する、の 3 つだけ。"),
+                ("conduct", conduct, "外すか狭めて閉じる形を先に選び、説明・案内・防御を足さない"),
+                ("conduct", conduct, "直さない指摘は、Issue の候補にも回さず、確かめた事実だけで理由を書いて閉じ"),
+                ("conduct", conduct, "困る人を示せないものを候補にすると、移った先で同じ指摘の周が起きるので、候補にせず閉じる"),
                 ("conduct", conduct, "この環境で誰が何で困るかの経路・根拠の場所・目的と完了の条件・範囲の外"),
-                ("interrogate", interrogate, "その経路で壊れるものを並べる（壊れるものを示せない経路は数えない）"),
-                ("interrogate", interrogate, "起きても気付ける関門（必須の CI・検査・レビュー）を通らないか、気付いた後に戻せないときだけ (b) にする。ほかは、起きてから直す。"),
-                ("playbook-deliver", deliver, "起票する Issue の本文にも、同じ欄（目的・完了の基準・範囲外）を書く。"),
-                ("conduct", conduct, "指摘が当たった足した文・行を外すか狭めて完了の条件を満たせるなら、害の大きさを問わず外すか狭め、足したものを直さない"),
-                ("conduct", conduct, "扱いは次の 1〜3 を順に見て、最初に当たったもので決める"),
                 ("conduct", conduct, "指摘の前提（コード・文書についての主張）と直し方の案は、実物で確かめるまで採らない"),
                 ("conduct", conduct, "問い返しは決め直す合図で、答えの向きではない"),
-                ("interrogate", interrogate, "依頼や Issue の目的の文がその入力に当たると読めても、完了の条件に書かれていなければ、ここに入る"),
-                ("playbook-verify", verify, "まだ起きていない入力の指摘のうち `interrogate` の 5 の (b) に当たらないもの"),
-                ("interrogate", interrogate, "この変更が足したもの（コード・テスト・サンプル・手順）を普段の形で使って起きる状態"),
-                ("interrogate", interrogate, "変更の前の同じ作業では通っていたリポジトリの検査が正しい作業のまま落ちるなら、落ちることを気付ける関門に数えず (b) にする")):
+                ("interrogate", interrogate, "Important は、`conduct` の「審査やレビューの指摘が届いた」の 2 で直すもの"),
+                ("playbook-verify", verify, "同じ 2 で困る人を示せない指摘"),
+                ("playbook-deliver", deliver, "起票する Issue の本文にも、同じ欄（目的・完了の基準・範囲外）を書く。")):
             self.assertIn(mark, text, f"skills/{path}/SKILL.md に「{mark}」が無い")
+        for path, text in (("conduct", conduct), ("interrogate", interrogate), ("playbook-verify", verify), ("playbook-deliver", deliver)):
+            for old in ("扱いは次の 1〜3 を順に見て", "害の大きさを問わず外すか狭め", "経路・壊れるもの・関門", "Important の (a)", "は (b) で、同じ変更で直す"):
+                self.assertNotIn(old, text, f"skills/{path}/SKILL.md に、退いた句「{old}」が残っている")
 
     def test_delegate_says_a_refused_launch_leaves_a_rejected_record_to_wait_on(self):
         """起動を拒んだ launcher は --out に rejected の記録を書き、拒んだ記録だけの --out は次の起動が消してから進む（#112）。delegate の
