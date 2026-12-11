@@ -137,6 +137,8 @@ codex plugin add bb-writ@bb-writ
 
 更新後は、新しい Codex セッションを開く。
 
+更新した後に Codex を起動すると、インストールの後と同じ「Hooks need review」の画面がまた出る。Codex は hook の信頼を bb-writ の全ファイルの中身に結び付けていて、更新でファイルが変わると信頼を求め直す（Codex CLI 0.177.1 のソースと、手元の設定に残る値で確かめた）。選び方は[インストール](#codex)と同じで、どちらを選んでも bb-writ の動きは変わらない。
+
 ### Grok Build
 
 GitHub から入れた場合、`update` は既定のブランチの最新の commit を取り込む（リリースのタグではない）。
