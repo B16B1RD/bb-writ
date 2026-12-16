@@ -3815,6 +3815,7 @@ class TestLaunch(unittest.TestCase):
         cases = (  # (実行の欄, status, execution)
             (None, "not-run", None),  # 前の形の報告（欄なし）
             ({"completed": "no", "commands": [{"command": "mktemp -d", "exit": 2}]}, "not-run", "no"),
+            ({"completed": "no"}, "not-run", "no"),
             ({"completed": "yes", "commands": [{"command": "bash tests/self-test.sh"}]}, "invalid-report", "yes"),  # 終了コードが無い
             ({"completed": "yes", "commands": []}, "invalid-report", "yes"),
             ({"completed": "yes", "commands": [{"command": "x", "exit": True}]}, "invalid-report", "yes"),
@@ -3852,8 +3853,22 @@ class TestLaunch(unittest.TestCase):
                                    "決まった名前や pid だけの名前の場所に写さない"):
                         self.assertIn(phrase, prompt)
                     if status == "not-run":
-                        self.assertTrue(rec["report"]["conclusion"])  # 報告は捨てず、読んだだけの審査として使える
-                        self.assertIn("読んだだけ", rec["problems"][0])
+                        self.assertTrue(rec["report"]["conclusion"])  # 報告は捨てず、審査として使える
+                        # コマンドを 1 つも書かなかった報告だけを「読んだだけ」と呼ぶ
+                        self.assertEqual("読んだだけ" in rec["problems"][0], not (execution or {}).get("commands"), rec)
+
+    def test_a_partly_run_report_says_which_commands_passed_and_which_did_not(self):
+        # lint が通り、テストも 1 件を除いて動いた審査を、一律に「読んだだけの報告」と書いた
+        def problem(*commands):
+            body = {"conclusion": "c", "evidence": [{"what": "読んだ", "where": "a.txt:1"}], "unknowns": [],
+                    "execution": {"completed": "no", "commands": [{"command": c, "exit": e} for c, e in commands]}}
+            rc, rec = self.run_launch("codex", env_extra={"FAKE_TEXT": "```json\n" + json.dumps(body, ensure_ascii=False) + "\n```"})
+            self.assertEqual((rc, rec["status"], rec["execution"]), (2, "not-run", "no"), rec)
+            return rec["problems"][0]
+        self.assertIn("0 以外: npm test（1） / curl x（7）。0: npm run lint。",
+                      problem(("npm run lint", 0), ("npm test", 1), ("curl x", 7)))
+        self.assertIn("0 以外: 無し。0: docker version | tail。", problem(("docker version |\n tail", 0)))
+        self.assertIn("0 以外: npm test（130）。0: 無し。", problem(("npm test", 130)))
 
     def test_claude_ok_and_read_only_uses_dont_ask(self):
         self.home = self.home.resolve()  # 一時の置き場が symlink の下（macOS の /var）でも、ホームは symlink を通らない道筋で渡す

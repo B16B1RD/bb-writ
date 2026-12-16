@@ -8,7 +8,7 @@
 標準出力に 1 行の JSON を出す。status は ok / not-run / invalid-report / timeout / failed / quota / unavailable / rejected。ok のときだけ終了コード 0。
 rejected は起動を拒んだ（引数の誤りなど。終了コード 2。--out がまだ無ければ（拒んだ記録だけなら片付けてから）そこに記録を書く。Parser.error）。
 timeout は、時間切れで止め、ほかの照合に当たらなかったもの。記録の session で、--resume が同じ session・同じ権限の続きを起動する。
-報告を使えるのは ok と、読んだだけの報告として使う not-run。
+報告を使えるのは ok と、実行が足りない報告として使う not-run。
 子には、最後に ```json {"conclusion": ..., "evidence": [{"what": ..., "where": ...}], "unknowns": [...], "execution": {...}} ``` を書かせる。
 --model・--effort を省くと、役割（--audit・--interrogate・読み取り専用・--write・--write --hardest）とホストから CHOICES の表で決める。
 JSON が返ったことを成功にしない: 結論が空、証拠が無い、証拠の where がファイルを指すのに存在しない、実行の欄の形が違う、は invalid-report。
@@ -1725,6 +1725,17 @@ def check_execution(r: dict) -> tuple[str | None, list[str]]:
     return ex["completed"], []
 
 
+def unfinished(commands: list) -> str:
+    """execution が no の報告の理由。子が書いたコマンドを終了コードで分けて並べる（一律に「読んだだけ」と書き、ほとんどの検査が動いた審査も、
+    何も動かさなかったと読まれた）。0 以外の原因（環境の制限か、退行か）と、書いた値の真偽は見ない。"""
+    if not commands:
+        return "対象のテスト・検査を実行できなかった（読んだだけの報告）"
+    line = lambda c: " ".join(c["command"].split())[:120]
+    bad, good = [f"{line(c)}（{c['exit']}）" for c in commands if c["exit"]], [line(c) for c in commands if not c["exit"]]
+    return ("対象のテスト・検査の一部を最後まで実行できなかった。子が書いたコマンドのうち、終了コードが 0 以外: " + (" / ".join(bad) or "無し")
+            + "。0: " + (" / ".join(good) or "無し") + "。理由は report.md")
+
+
 def check_report(text: str, cwd: Path, audit: bool = False) -> tuple[dict | None, list[str]]:
     i = text.rfind("```json")
     if i < 0:
@@ -2947,7 +2958,7 @@ def launch_main(ap: Parser) -> int:
                     if a.audit and not problems:
                         rec["deliver"], rec["risk"] = report["deliver"], report["risk"]
                     if not problems and ran in (None, "no") and not a.write:
-                        rec.update(status="not-run", problems=["対象のテスト・検査を実行できなかった（読んだだけの報告）" if ran == "no"
+                        rec.update(status="not-run", problems=[unfinished(report["execution"].get("commands", [])) if ran == "no"
                                                                else "報告に実行の欄（execution）が無い（読んだだけの報告として扱う）"])
                     (out_dir / "report.md").write_text(got["text"], encoding="utf-8", errors="backslashreplace")
                 # 照合に落ちた報告は、同じ session の続きで 1 回だけ、落ちた点を名指しして直させる（照合は緩めない。続きの依頼文は

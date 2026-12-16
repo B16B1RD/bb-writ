@@ -61,7 +61,7 @@ python3 <launch.py> --resume <前の記録の out> --prompt-file <続きの依�
 ### 報告と記録
 
 - 子に、最後に結論・証拠・不明点・実行（`execution`: `yes`・`no`・`not-needed` と、実行したコマンドと終了コード）の JSON を書かせる。launcher が約束の文を依頼文に足す。
-- 報告を使うのは、標準出力の 1 行の JSON の `status` が `ok` のときと、`not-run`（読み取り専用の子で、実行の欄が無いか `no`）を読んだだけの報告として使うときだけ（実行が要る審査での数え方は `interrogate` の 3。`no` と書いた子の記録は、`work.py` の `--not-run` の宣言があれば push・pr と `integrate` の関門に数えられる）。書く子の実行の欄は `status` を変えない。`invalid-report`・`timeout`・`failed`・`quota`・`unavailable`・`rejected` は理由（`problems`）を記録して扱う。JSON が返ったことを成功にしない。
+- 報告を使うのは、標準出力の 1 行の JSON の `status` が `ok` のときと、`not-run`（読み取り専用の子で、実行の欄が無いか `no`）を、実行が足りない報告として使うときだけ（実行が要る審査での数え方は `interrogate` の 3。`no` と書いた子の記録は、`work.py` の `--not-run` の宣言があれば push・pr と `integrate` の関門に数えられる）。書く子の実行の欄は `status` を変えない。`invalid-report`・`timeout`・`failed`・`quota`・`unavailable`・`rejected` は理由（`problems`）を記録して扱う。JSON が返ったことを成功にしない。
 - `home_residue`・`cwd_residue` で `failed` になったら、並んだ場所を確かめてから消す（launcher は消さない。0 バイトのファイルは `git add -A` で commit に入りうる）。
 - Claude Code の子の記録の `claude_login` に `note` が在れば（専用ログインのトークンが、呼んだ環境のログインと別の組織のときなど）、同じ仕事の返答に 1 回、利用者に伝える（子が `quota` で返ったときは、当たった枠はトークンのアカウントのもの）。
 - 記録は `~/.local/state/bb-writ/delegations/` と `delegations.jsonl`。実効のモデル・effort は `model_effective`（Grok Build の effort は「不明」）。`--cwd` が Git の作業ツリーで、子の起動の前と終わりで HEAD が同じで未 commit の変更が無ければ、その HEAD が `head` に入る（ほかは `null`。書く子はいつも `null`。数えない印は `clean_head` の docstring）。`work.py` の `--reviewed` は、この `head` と `status`（`ok` だけ）・`write`（偽だけ）を照らす（危険度が中・高なら `interrogate` も）。
