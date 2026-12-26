@@ -1736,14 +1736,28 @@ def unfinished(commands: list) -> str:
             + "。0: " + (" / ".join(good) or "無し") + "。理由は report.md")
 
 
+JSON_FENCE = re.compile(r"```json\s*")
+
+
+def last_json_block(text: str) -> tuple:
+    """最後の ```json の後の JSON の (値, 問題)。オブジェクトとして読めたブロックの中（文字列の値）に出た ```json は、始まりと見ない
+    （結論や証拠の文が ```json という字を引くと、その字から後ろを読もうとして、正しい報告を invalid-report にした）。
+    オブジェクトでない値の中は飛ばさない（"```json" と引用符で引いた字の直後が、同じ行の報告の始まりを含む文字列として読めることがある）。
+    最後のブロックが読めなければ、前に読めたブロックがあっても代わりにしない。"""
+    found, at = (None, "報告の JSON ブロックが無い"), 0
+    while m := JSON_FENCE.search(text, at):
+        try:
+            value, end = json.JSONDecoder().raw_decode(text, m.end())
+            found, at = (value, None), end if isinstance(value, dict) else m.end()
+        except (ValueError, RecursionError) as e:
+            found, at = (None, f"報告の JSON が読めない: {e!r}"), m.end()
+    return found
+
+
 def check_report(text: str, cwd: Path, audit: bool = False) -> tuple[dict | None, list[str]]:
-    i = text.rfind("```json")
-    if i < 0:
-        return None, ["報告の JSON ブロックが無い"]
-    try:
-        r, _ = json.JSONDecoder().raw_decode(text[i + len("```json"):].lstrip())
-    except (ValueError, RecursionError) as e:
-        return None, [f"報告の JSON が読めない: {e!r}"]
+    r, why = last_json_block(text)
+    if why:
+        return None, [why]
     if not isinstance(r, dict):
         return None, ["報告の JSON がオブジェクトでない"]
     try:  # 記録（indent 付きは Python の encoder で、C の decoder より浅い深さで落ちる）に書けるか
