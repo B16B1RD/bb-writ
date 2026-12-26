@@ -1755,6 +1755,23 @@ class TestLaunch(unittest.TestCase):
                     self.assertTrue([p for p in problems if problem in p], problems)
                 self.assertTrue(all(len(p) <= 400 for p in problems), problems)
 
+    def test_a_report_whose_text_mentions_the_json_fence_is_read(self):
+        """報告の JSON の文の中に ```json という字があっても、その字から読み始めずに、報告の全体を読む。最後のブロックが壊れていれば、
+        前に読めたブロックで代えない。"""
+        def block(conclusion):
+            return "```json\n" + json.dumps({"conclusion": conclusion, "evidence": [{"what": "手順の ```json の例を読んだ", "where": "a.txt:1"}],
+                                             "execution": {"completed": "yes", "commands": [{"command": "true", "exit": 0}]}}, ensure_ascii=False) + "\n```"
+        quoting = "報告は最後の ```json ブロックから読む。```json\n{} は空"
+        for text, conclusion in ((block(quoting), quoting), (block("下書き") + "\n直した報告:\n" + block(quoting), quoting),
+                                 ("約束の ```json の形で書く。\n" + block("前に字がある"), "前に字がある"),
+                                 ('約束の "```json" の形で書く。' + block("同じ行で始まる").replace("\n", ""), "同じ行で始まる")):
+            with self.subTest(text=text):
+                rc, rec = self.run_launch("claude", env_extra={"FAKE_TEXT": text})
+                self.assertEqual((rc, rec["status"], (rec["report"] or {}).get("conclusion")), (0, "ok", conclusion), rec["problems"])
+        rc, rec = self.run_launch("claude", env_extra={"FAKE_TEXT": block("下書き") + "\n```json\n{\"conclusion\": \"途中"})
+        self.assertEqual((rc, rec["status"], rec["report"]), (2, "invalid-report", None), rec)
+        self.assertIn("報告の JSON が読めない", rec["problems"][0])
+
     def test_git_snapshot_reads_refs_that_are_not_utf8(self):
         """名前が UTF-8 でない ref も、書く子の前後の照合に入る（子がそれを動かすと、Git の管理情報の変更として出る）。"""
         repo, wt = self.worktree("odd-ref")
