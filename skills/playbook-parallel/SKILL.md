@@ -17,7 +17,7 @@ description: 入口 bb-writ の手順 5 で、feature・bug・docs-skill の手�
 
 1. 元の checkout の規則・ローカルの指示・ブランチ・差分を読む。規則が worktree やタスクブランチを許さなければ書き換えない。元の checkout の未 commit 変更を stash・コピー・commit しない。依頼がその変更を対象とするなら、分離で見えなくなる変更を示して扱いを確認する。
 2. 新規なら `python3 <work.py> task start --dir <元の checkout> --holder "<ホスト> <session>"`。基点と統合先は呼び出し場所のブランチ（依頼に別の指定があれば `--base <commit等> --target <ローカルブランチ>`）。以後の読み書き・検査・commit は返された `dir` で行う。出力の `unclosed` は「片付ける」の最後。
-3. `task`・`branch`・`base`・`target`・`token` を控え、`note.path` に目的・制約・検証条件・session ID を書く。`task start` は担当も取るので重ねて `claim` しない。単位ごとに `renew --dir <dir> --token <token>`。拒否されたら書くのをやめる。
+3. `task`・`branch`・`base`・`target`・`token` を控え、`note.path` に目的・制約・検証条件・session ID を書く。`task start` は担当も取るので重ねて `claim` しない。単位ごとに `renew --dir <dir> --token <token>` で担当を延ばす。読み取り専用の子（審査役・監査役など）を待つ間も、待ちに入る前と、戻ってまた待つ前のたびに、`--lease 60` を付けて延ばす（期限は、付けなければ延ばした時から 20 分。対話の Claude Code の `--wait` は 1 回で 30 分まで続く。切れた担当は、続きを頼まれた別のセッションに取られうる）。`renew` が拒否されたら書くのをやめる。
 4. gitignore した設定や依存は、対象の通常の準備手順で用意し、認証情報や利用者の設定を複製しない。DB・ポート・生成先を共有するなら対象の仕組みで分ける。commit 前に、元の checkout と作業場所の実効 author・committer と Git 設定の適用元を確かめ、違いを `--author` や一時の環境変数で隠さない。
 
 子に書かせるときは、ここまでを親が行って `release` し、その `dir` で書く子を立てる（担当は launcher が子の間だけ取る。子は `claim` しない）。再開・統合・片付けも親が行う（`delegate`）。
